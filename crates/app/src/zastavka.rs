@@ -36,6 +36,8 @@ const BUMP: f32 = 12.0;
 const FINALE: f32 = 16.0;
 /// Появляется кнопка «играть».
 const BUTTON: f32 = 16.5;
+/// Через столько долей после названия на экране уже ничего не движется.
+const STILL: f32 = 8.0;
 /// Во сколько раз быстрее идёт пропущенная заставка.
 const HURRY: f64 = 8.0;
 
@@ -200,6 +202,14 @@ impl Show {
             loaded: true,
             hurry: false,
             song: None,
+        }
+    }
+
+    /// То же, когда всё уже улеглось: блёстки погасли, кнопка выросла.
+    pub fn still() -> Show {
+        Show {
+            beat: (FINALE + STILL) as f64,
+            ..Show::finished()
         }
     }
 
@@ -538,6 +548,51 @@ pub fn draw(painter: &mut Painter, art: &Pictures, cast: &Cast, show: &Show, pre
     }
 }
 
+/// Ночная заставка: городок спит, жителей и голубя не видно, ничего не движется и не
+/// зовёт. `sky` рисует звёзды и луну за холмами.
+pub fn draw_night(
+    painter: &mut Painter,
+    art: &Pictures,
+    cast: &Cast,
+    show: &Show,
+    sky: impl FnOnce(&mut Painter),
+) {
+    let visible = painter.view().visible().2;
+    let mut stage = Stage {
+        painter,
+        art,
+        show,
+        camera: Affine::IDENTITY,
+        narrow: ((visible / 2.0 - 55.0) / 809.0).min(1.0),
+        beat: show.beat(),
+        story: show.story(),
+        seconds: 0.0,
+        dawn: 0.0,
+    };
+    stage.painter.set_shade(crate::view::NIGHT);
+    let still = Affine::IDENTITY;
+    let area = [0.0, -230.0, 1920.0, 900.0];
+    stage.put(Pic::Sky, still, area, rgba(150.0, 160.0, 215.0, 1.0));
+    sky(stage.painter);
+    let hills = [0.0, 170.0, 1920.0, 680.0];
+    stage.put(Pic::Hills, still, hills, colors::WHITE);
+    stage.meadow();
+    for i in FAR_TO_NEAR {
+        if let Some(home) = cast.homes[i] {
+            stage.house(i, home.house);
+        }
+    }
+    stage.stone();
+    stage.cart(&show.cart(show.beat(), show.story()));
+    // Название и кнопка видны, но не светятся.
+    stage.painter.set_shade(rgba(168.0, 176.0, 222.0, 1.0));
+    stage.name();
+    if cast.homes.iter().all(Option::is_some) {
+        stage.button(false);
+    }
+    stage.painter.set_shade(colors::WHITE);
+}
+
 struct Stage<'a> {
     painter: &'a mut Painter,
     art: &'a Pictures,
@@ -676,6 +731,23 @@ impl Stage<'_> {
             return;
         };
         let beat = self.beat;
+        self.house(i, home.house);
+
+        let Some((pose, m, up)) = self.resident(i, home.who, throw, beat) else {
+            return;
+        };
+        let (dx, y, tall) = PLACES[i].who;
+        let x = 960.0 + dx * self.narrow;
+        self.shadow(x, y, tall * 0.36, tall * 0.05, 0.34 * part(up));
+        let m = self.camera.then_after(m);
+        self.painter.posed(home.who, &pose, &m, colors::WHITE);
+    }
+
+    fn house(&mut self, i: usize, house: &Texture2D) {
+        let Some(throw) = self.show.throws[i] else {
+            return;
+        };
+        let beat = self.beat;
         let grown = (beat - throw + HOUSE_LEAD) / 1.5;
         if grown <= 0.0 {
             return;
@@ -694,7 +766,7 @@ impl Stage<'_> {
             size * 0.07,
             0.30 * part(grown * 3.0),
         );
-        let (w, h) = (home.house.width(), home.house.height());
+        let (w, h) = (house.width(), house.height());
         let (k, s) = (size / w.max(h), spring(grown));
         let m = chain(&[
             self.camera,
@@ -705,21 +777,12 @@ impl Stage<'_> {
             ),
         ]);
         self.painter.quad(
-            Some(home.house),
+            Some(house),
             corners(m, [-w / 2.0, -h, w, h]),
             WHOLE,
             [colors::WHITE; 4],
         );
         self.dust(x, y, (beat - throw + 0.75) / 1.1, size * 0.5, i);
-
-        let Some((pose, m, up)) = self.resident(i, home.who, throw, beat) else {
-            return;
-        };
-        let (dx, y, tall) = PLACES[i].who;
-        let x = 960.0 + dx * self.narrow;
-        self.shadow(x, y, tall * 0.36, tall * 0.05, 0.34 * part(up));
-        let m = self.camera.then_after(m);
-        self.painter.posed(home.who, &pose, &m, colors::WHITE);
     }
 
     /// Поза жителя, его место на холсте и насколько он вырос. `None`: ещё не вышел.

@@ -1,14 +1,17 @@
 //! Рисование сцен по состоянию ядра. Ничего в игре не меняет.
 
+mod evening;
 mod prank;
 mod room;
 
+pub use evening::{sky, NIGHT};
 pub use room::{rests, room};
 
 use crate::art::{anim, PrankArt, Town};
 use crate::motion::{bell_angle, ease, hop, pop, stamp_flight, Reactions, Slides, LETTER_FLIGHT};
 use crate::stage::Stage;
 use contract::{TargetId, CANVAS_H, CANVAS_W};
+use evening::Dusk;
 use gorodok_core::content::Resident;
 use gorodok_core::day::Phase;
 use gorodok_core::game::{Actor, Cart, Game};
@@ -99,6 +102,8 @@ struct Pen<'a> {
     painter: &'a mut Painter,
     art: &'a Town,
     m: &'a Moment<'a>,
+    /// Вечер: чем окрашена площадь и где горит свет.
+    dusk: Option<Dusk>,
 }
 
 fn height(t: &Texture2D, w: f32) -> f32 {
@@ -335,7 +340,8 @@ impl Pen<'_> {
             let (x, y) = (s.x - w / 2.0 + from[0] * w, s.base - h + from[1] * h);
             self.smoke(x, y + 6.0, r.index() as f32);
         }
-        self.put(t, &s, scale);
+        let place = self.put(t, &s, scale);
+        self.windows(r, place);
     }
 
     /// Дым из трубы: клубы поднимаются, растут и тают. Рисуется под домом.
@@ -361,8 +367,11 @@ impl Pen<'_> {
         if self.m.game.prank().is_some_and(|p| p.who() == r) {
             return;
         }
+        if r != Resident::Lenivets && self.dusk.is_some_and(|d| d.bedtime) {
+            return;
+        }
         let town::Point { x, y } = town::porch(r);
-        let (anim, time) = self.resident_anim(r, true);
+        let (anim, time) = self.resident_anim(r, self.dusk.is_none());
         self.shadow(x, y - 3.0, 40.0);
         let art = self.art;
         self.puppet(
@@ -535,6 +544,8 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
         Mess,
         Prankster,
     }
+    let dusk = Dusk::of(m);
+    painter.set_shade(dusk.map_or(WHITE, |d| d.shade));
     let (w, h) = (CANVAS_W as f32, CANVAS_H as f32);
     painter.image(&art.ground, 0.0, 0.0, w, h, WHITE);
     let mut things = vec![
@@ -559,7 +570,12 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
     }
     things.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let mut pen = Pen { painter, art, m };
+    let mut pen = Pen {
+        painter,
+        art,
+        m,
+        dusk,
+    };
     for (_, thing) in things {
         match thing {
             Thing::House(r) => pen.house(r),
@@ -577,13 +593,16 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
                 pen.put(&art.bench, &BENCH, 1.0);
             }
             Thing::Lamp(i) => {
-                pen.put(&art.lamp, &LAMPS[i], 1.0);
+                let place = pen.put(&art.lamp, &LAMPS[i], 1.0);
+                pen.lamp_light(place);
             }
             Thing::Cart => pen.cart(),
             Thing::Mess => pen.mess(),
             Thing::Prankster => pen.prankster(),
         }
     }
+    pen.painter.set_shade(WHITE);
+    pen.night_sky();
     pen.letters();
     pen.corner_button();
     pen.new_gift();

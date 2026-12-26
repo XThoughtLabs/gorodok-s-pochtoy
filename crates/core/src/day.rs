@@ -195,6 +195,11 @@ impl Life {
         }
     }
 
+    /// Городок спит: вечер кончился, а новая дата ещё не пришла.
+    pub fn asleep(&self, today: Option<i32>) -> bool {
+        self.day.phase == Phase::Night && !self.is_new_date(today)
+    }
+
     /// Наступает утро: прежний день закрыт, всё начатое в нём отменено.
     pub fn morning(&mut self, today: Option<i32>) {
         if self.day.games > 0 {

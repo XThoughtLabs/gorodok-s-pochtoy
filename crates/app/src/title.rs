@@ -8,7 +8,11 @@ use gorodok_core::content;
 use kit::assets::Manifest;
 use kit::gfx::Painter;
 use kit::sound::Sounds;
+use macroquad::texture::Texture2D;
 use std::time::Instant;
+
+/// Луна на ночной заставке: середина и ширина.
+const NIGHT_MOON: (f32, f32, f32) = (1700.0, 190.0, 170.0);
 
 pub struct Title {
     art: Pictures,
@@ -19,6 +23,10 @@ pub struct Title {
     /// пройдёт быстро, как только всё загрузится.
     cut_short: bool,
     began: Instant,
+    /// Городок спит: ни движения, ни песенки, кнопка не зовёт.
+    night: bool,
+    /// Секунды на экране: по ним мерцают звёзды.
+    now: f32,
 }
 
 impl Title {
@@ -30,6 +38,8 @@ impl Title {
             song: false,
             cut_short: false,
             began: Instant::now(),
+            night: false,
+            now: 0.0,
         })
     }
 
@@ -44,6 +54,14 @@ impl Title {
         self.show = Show::finished();
     }
 
+    /// Наступила ночь или утро. Ночью заставка сразу готова.
+    pub fn set_night(&mut self, night: bool) {
+        if night && !self.night {
+            self.show = Show::still();
+        }
+        self.night = night;
+    }
+
     /// Прошло `seconds` настоящих секунд. Возвращает, на какой секунде началась песенка,
     /// если она началась сейчас.
     pub fn tick(
@@ -53,6 +71,10 @@ impl Title {
         loaded: bool,
         sounds: &mut Sounds,
     ) -> Option<f64> {
+        self.now += seconds as f32;
+        if self.night {
+            return None;
+        }
         self.show.tick(seconds as f32, ready, loaded);
         if self.cut_short && self.show.skip() {
             self.cut_short = false;
@@ -87,8 +109,21 @@ impl Title {
         self.show.button_shown()
     }
 
-    pub fn draw(&self, painter: &mut Painter, cast: &Cast, pressed: bool) {
-        zastavka::draw(painter, &self.art, cast, &self.show, pressed);
+    /// `moon` есть, когда площадь уже загружена.
+    pub fn draw(
+        &self,
+        painter: &mut Painter,
+        cast: &Cast,
+        moon: Option<&Texture2D>,
+        pressed: bool,
+    ) {
+        if self.night {
+            let moon = moon.map(|t| (t, NIGHT_MOON));
+            let sky = |p: &mut Painter| crate::view::sky(p, moon, 1.0, 330.0, self.now);
+            zastavka::draw_night(painter, &self.art, cast, &self.show, sky);
+        } else {
+            zastavka::draw(painter, &self.art, cast, &self.show, pressed);
+        }
     }
 }
 

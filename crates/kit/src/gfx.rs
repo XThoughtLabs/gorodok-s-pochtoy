@@ -101,6 +101,8 @@ pub struct Painter {
     spot: Texture2D,
     /// Ровный круг с гладким краем: сглаживания у движка нет.
     disc: Texture2D,
+    /// На этот цвет умножается всё, что рисуется: закат, ночь.
+    shade: Color,
 }
 
 impl Painter {
@@ -115,6 +117,7 @@ impl Painter {
             },
             spot: round_texture(64, |far| 1.0 - far * far * (3.0 - 2.0 * far)),
             disc: round_texture(128, |far| ((1.0 - far) * 40.0).min(1.0)),
+            shade: colors::WHITE,
         }
     }
 
@@ -124,7 +127,18 @@ impl Painter {
         let new = Viewport::fit(screen_width(), screen_height());
         let changed = new != self.view;
         self.view = new;
+        self.shade = colors::WHITE;
         changed
+    }
+
+    /// Всё, что рисуется дальше в этом кадре, окрашено в `shade`. Возвращает прежний цвет.
+    pub fn set_shade(&mut self, shade: Color) -> Color {
+        std::mem::replace(&mut self.shade, shade)
+    }
+
+    fn shaded(&self, c: Color) -> Color {
+        let s = self.shade;
+        Color::new(c.r * s.r, c.g * s.g, c.b * s.b, c.a * s.a)
     }
 
     pub fn view(&self) -> &Viewport {
@@ -155,14 +169,14 @@ impl Painter {
             flip_x: flip,
             ..Default::default()
         };
-        draw_texture_ex(texture, sx, sy, tint, params);
+        draw_texture_ex(texture, sx, sy, self.shaded(tint), params);
     }
 
     /// Закрашенный прямоугольник холста.
     pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, color: Color) {
         let (sx, sy) = self.view.to_screen(x, y);
         let s = self.view.scale;
-        draw_rectangle(sx, sy, w * s, h * s, color);
+        draw_rectangle(sx, sy, w * s, h * s, self.shaded(color));
     }
 
     /// Рисует картинку, повёрнутую вокруг точки холста `pivot`. Угол в градусах,
@@ -188,7 +202,7 @@ impl Painter {
             pivot: Some(macroquad::math::vec2(px, py)),
             ..Default::default()
         };
-        draw_texture_ex(texture, sx, sy, tint, params);
+        draw_texture_ex(texture, sx, sy, self.shaded(tint), params);
     }
 
     /// Мягкое пятно с центром (x, y) и полуразмерами `rx`, `ry`: клуб дыма, тень.
@@ -200,7 +214,7 @@ impl Painter {
     pub fn ring(&self, x: f32, y: f32, r: f32, thickness: f32, color: Color) {
         let (sx, sy) = self.view.to_screen(x, y);
         let s = self.view.scale;
-        draw_circle_lines(sx, sy, r * s, thickness * s, color);
+        draw_circle_lines(sx, sy, r * s, thickness * s, self.shaded(color));
     }
 
     /// Закрашенный круг.
@@ -255,6 +269,7 @@ impl Painter {
         part: [f32; 4],
         colors: [Color; 4],
     ) {
+        let colors = colors.map(|c| self.shaded(c));
         self.mesh.vertices.clear();
         self.mesh
             .vertices

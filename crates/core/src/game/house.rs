@@ -43,6 +43,12 @@ impl Game {
             self.thank(r, out);
             return;
         }
+        if r == Resident::Lenivets {
+            // Вечером: сначала можно пройти по подушкам, а можно сразу к окошкам.
+            self.say("lenivets-vstrecha", None, out);
+            self.then_show("lenivets-poigraem", Cue::Ticket);
+            return;
+        }
         let started = self.life.day.task;
         if self.came_from == Scene::Arcade(r) {
             // Полёт прервали: здороваться второй раз незачем.
@@ -77,7 +83,7 @@ impl Game {
         match &self.task {
             Some(t) if t.status() == Status::Running => t.hint(),
             // Об игре по желанию рука напоминает один раз, потом показывает на дверь.
-            _ if self.ticket && (self.done.is_none() || self.ticket_reminders == 1) => {
+            _ if self.ticket && (self.life.day.task.is_some() || self.ticket_reminders == 1) => {
                 Some(town::TICKET)
             }
             _ => Some(town::DOOR),
@@ -124,7 +130,7 @@ impl Game {
         out: &mut Vec<Command>,
     ) {
         match id {
-            town::DOOR if self.leaving => self.open(Scene::Square, out),
+            town::DOOR if self.leaving => self.leave_house(out),
             town::DOOR => {
                 out.push(Command::React(Actor::Resident(r)));
                 out.push(Command::Sound(content::DOOR));
@@ -143,6 +149,11 @@ impl Game {
             }
             _ => self.play(Action::Target(id), out),
         }
+    }
+
+    pub(super) fn leave_house(&mut self, out: &mut Vec<Command>) {
+        let Scene::House(r) = self.scene else { return };
+        self.open(self.way_out(r), out);
     }
 
     /// Действие в задании.

@@ -27,6 +27,8 @@ pub const DOOR: TargetId = TargetId(2);
 pub const HOST: TargetId = TargetId(3);
 /// Картинка аркады в комнате.
 pub const TICKET: TargetId = TargetId(4);
+/// Весь экран: ночью на любое нажатие отвечает сверчок.
+pub const NIGHT: TargetId = TargetId(5);
 pub const POST: TargetId = TargetId(10);
 pub const FOUNTAIN: TargetId = TargetId(11);
 pub const TREE: TargetId = TargetId(12);
@@ -115,6 +117,10 @@ pub fn square_targets(phase: Phase, letters: &[Resident]) -> Vec<Target> {
         rect(GROUND, 0, 0, CANVAS_W, CANVAS_H),
     ]);
     all
+}
+
+pub fn night_targets() -> Vec<Target> {
+    vec![rect(NIGHT, 0, 0, CANVAS_W, CANVAS_H)]
 }
 
 /// Кнопка «Иди в угут»: на том же месте, где во время дороги висит крупный конверт.

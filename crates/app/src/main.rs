@@ -390,7 +390,9 @@ impl Shell {
         self.sounds.remove(content::MUSIC_INTRO);
         let (keep, result) = match scene {
             Scene::Title => (
-                vec![content::MUSIC_TITLE.to_string()],
+                [content::MUSIC_TITLE, content::MUSIC_LULLABY]
+                    .map(str::to_string)
+                    .to_vec(),
                 Title::load(&self.manifest).await.map(|mut t| {
                     t.finish();
                     self.title = Some(t);
@@ -400,6 +402,11 @@ impl Shell {
             Scene::Square => {
                 self.stage.clear(None);
                 let mut music = vec![content::MUSIC_SQUARE.to_string()];
+                let day = &self.game.life().day;
+                let next = day.reward.map_or(day.phase, |r| r.next);
+                if next == Phase::Evening {
+                    music.push(content::MUSIC_EVENING.to_string());
+                }
                 if self.load_prank().await {
                     music.push(content::MUSIC_CORNER.to_string());
                 }
@@ -414,6 +421,10 @@ impl Shell {
                     vec![r.music().to_string()],
                     art::load_room(&self.manifest, r).await.map(Some),
                 )
+            }
+            Scene::Evening => {
+                self.stage.clear(None);
+                (vec![content::MUSIC_LULLABY.to_string()], Ok(None))
             }
             Scene::Arcade(r) => (
                 band::codes(r).to_vec(),
@@ -586,6 +597,7 @@ impl Shell {
     /// Ход заставки. Время настоящее, не обрезанное: иначе движения отстанут от музыки.
     fn title_tick(&mut self, seconds: f64) {
         if let Some(t) = &mut self.title {
+            t.set_night(self.game.asleep());
             let ready = title::cast(&self.town).ready();
             if let Some(at) = t.tick(seconds, ready, true, &mut self.sounds) {
                 self.journal.line(&song_line(at));
@@ -620,7 +632,8 @@ impl Shell {
             (Scene::Title, _) => {
                 if let Some(t) = &self.title {
                     let pressed = self.pressed == Some(town::PLAY);
-                    t.draw(painter, &title::cast(&self.town), pressed);
+                    let moon = Some(&self.town.moon);
+                    t.draw(painter, &title::cast(&self.town), moon, pressed);
                 }
             }
             _ => {
@@ -671,6 +684,8 @@ fn all_music() -> Vec<String> {
         content::MUSIC_TITLE,
         content::MUSIC_SQUARE,
         content::MUSIC_CORNER,
+        content::MUSIC_EVENING,
+        content::MUSIC_LULLABY,
         content::MUSIC_REWARD,
     ];
     all.extend(content::Resident::ALL.map(content::Resident::music));
@@ -722,7 +737,6 @@ async fn opening(
     let mut failed = false;
     let mut paused = false;
     let mut longest = 0.0f64;
-    title.start(sounds);
     let mut last_frame = Instant::now();
     loop {
         let now = Instant::now();
@@ -759,7 +773,7 @@ async fn opening(
         }
         painter.begin();
         clear_background(BACKDROP);
-        title.draw(painter, &title::partial_cast(&loading), false);
+        title.draw(painter, &title::partial_cast(&loading), None, false);
         painter.bars();
         frame(paused).await;
         if paused {
@@ -823,7 +837,15 @@ async fn main() {
     };
     let mut sounds = Sounds::new();
     sounds.add_generated(TAP, &wav::tap()).await;
-    for code in [content::MUSIC_INTRO, content::MUSIC_TITLE] {
+    // Городок уже спит: вместо весёлого начала сразу ночная заставка с колыбельной.
+    let today = Some(dates::today());
+    let night = snapshot.as_ref().is_some_and(|s| s.life.asleep(today));
+    let mut tunes = vec![content::MUSIC_TITLE];
+    tunes.push(match night {
+        true => content::MUSIC_LULLABY,
+        false => content::MUSIC_INTRO,
+    });
+    for code in tunes {
         add_sound(&mut sounds, &manifest, code, &mut journal).await;
     }
     let ready = twice(async || {
@@ -838,6 +860,11 @@ async fn main() {
         "zastavka gotova cherez {} ms",
         begin.elapsed().as_millis()
     ));
+    if night {
+        title.set_night(true);
+    } else {
+        title.start(&mut sounds);
+    }
     let opened = opening(
         &mut title,
         Loading::new(pigeon),

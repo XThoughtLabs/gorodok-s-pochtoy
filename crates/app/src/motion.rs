@@ -81,6 +81,8 @@ pub fn reaction_seconds(who: Actor) -> f32 {
         Actor::Thing(_) => 0.8,
         Actor::Round => 2.0,
         Actor::Ticket | Actor::CornerButton => 0.6,
+        Actor::Sunset | Actor::Moon => 3.0,
+        Actor::Window(_) => 0.8,
     }
 }
 

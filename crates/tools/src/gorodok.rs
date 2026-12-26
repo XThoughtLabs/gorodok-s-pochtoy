@@ -34,7 +34,7 @@ const THINGS: [(&str, &str, u32); 6] = [
 ];
 
 /// Предметы заданий: код, путь внутри исходников, во сколько раз уменьшить.
-const TASK_THINGS: [(&str, &str, u32); 25] = [
+const TASK_THINGS: [(&str, &str, u32); 26] = [
     (
         "kuznechik",
         "meshy/zadaniya-domov/kuznechik-vyrezano.png",
@@ -58,6 +58,7 @@ const TASK_THINGS: [(&str, &str, u32); 25] = [
     ("marka", "geroi/enot/predmety/enot-marka.png", 1),
     ("ruka", "gorodok/vyrezano/ruka-ukazatel.png", 2),
     ("zvezda", "gorodok/vyrezano/zvezda.png", 4),
+    ("luna", "gorodok/vyrezano/luna.png", 1),
     ("karusel", "predmety/vyrezano/karusel.png", 2),
     ("chasy", "predmety/chasy-s-deleniyami-1024.png", 2),
     (
@@ -118,7 +119,7 @@ const ROOMS: [(&str, &str, &str); 5] = [
 ];
 
 /// Музыка: утверждённый список лежит в `zvuki/spisok.json`.
-const MUSIC: [&str; 9] = [
+const MUSIC: [&str; 12] = [
     "muz-zastavka",
     "muz-ploshchad",
     "muz-ugol",
@@ -127,6 +128,9 @@ const MUSIC: [&str; 9] = [
     "muz-dom-yozh",
     "muz-dom-kot",
     "muz-dom-drakonchik",
+    "muz-dom-lenivets",
+    "muz-vecher",
+    "muz-kolybelnaya",
     "muz-pismo-doshlo",
 ];
 
@@ -292,6 +296,12 @@ pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String
     for (code, file, name) in ROOMS {
         put.background(code, name, &open_rgba(&src.join(file))?)?;
     }
+
+    // Спальня Ленивца это и есть место его игры, вторая копия не нужна.
+    put.manifest.images.insert(
+        "fon-lenivets".to_string(),
+        "arcades/podushki/fon.jpg".to_string(),
+    );
 
     make_dir(&out.join("predmety"))?;
     put.folder = "predmety";

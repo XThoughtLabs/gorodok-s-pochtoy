@@ -46,10 +46,13 @@ impl Game {
     }
 
     /// После полёта за искорками домой: там Дракончик благодарит. После игры по желанию
-    /// сразу на площадь.
+    /// сразу на площадь, а от Ленивца гасить окошки.
     fn leave_arcade(&mut self, r: Resident, out: &mut Vec<Command>) {
         let task = self.arcade.as_ref().is_some_and(|a| a.task);
-        let scene = if task { Scene::House(r) } else { Scene::Square };
+        let scene = match task {
+            true => Scene::House(r),
+            false => self.way_out(r),
+        };
         self.open(scene, out);
     }
 

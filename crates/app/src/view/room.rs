@@ -114,7 +114,12 @@ pub fn rests(task: &Task) -> Vec<(TargetId, Rest)> {
 /// Комната целиком.
 pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m: &Moment) {
     painter.image(back, 0.0, 0.0, CANVAS_W as f32, CANVAS_H as f32, WHITE);
-    let mut pen = Pen { painter, art, m };
+    let mut pen = Pen {
+        painter,
+        art,
+        m,
+        dusk: None,
+    };
     if r == Resident::Yozh {
         pen.broken_thing(m.game);
     }

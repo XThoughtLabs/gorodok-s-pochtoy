@@ -24,6 +24,10 @@ impl Game {
             }
             told = true;
         }
+        if reward.is_some() && self.life.day.phase == Phase::Evening {
+            out.push(Command::React(Actor::Sunset));
+            out.push(self.music());
+        }
         match self.life.day.phase {
             Phase::Morning => self.good_morning(out),
             _ if first && !told => {
@@ -59,6 +63,7 @@ impl Game {
             return false;
         }
         self.life.morning(self.today);
+        out.push(self.music());
         self.good_morning(out);
         self.save(out);
         true
@@ -153,7 +158,12 @@ impl Game {
                 "golub-zanyat-on"
             };
             self.say_once(code, out);
-        } else if !r.at_home_by_day() {
+        } else if self.life.day.phase == Phase::Evening && r != Resident::Lenivets {
+            // Вечером все уже собираются спать, ждёт один Ленивец.
+            out.push(Command::React(Actor::Resident(r)));
+            out.push(Command::Sound(r.note()));
+            self.say_once("golub-vecher", out);
+        } else if self.life.day.phase != Phase::Evening && !r.at_home_by_day() {
             // Днём ленивец дремлет, тележка к нему не едет.
             self.pokes = before;
             let who = Speaker::Resident(r);

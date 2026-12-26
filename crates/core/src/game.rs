@@ -12,6 +12,7 @@
 //! аркады ведёт `arcade`.
 
 mod arcade;
+mod evening;
 mod house;
 mod prank;
 mod square;
@@ -37,6 +38,8 @@ pub enum Scene {
     House(Resident),
     /// Мини-аркада этого жителя.
     Arcade(Resident),
+    /// Площадь вечером, когда гаснут окошки, и ночью.
+    Evening,
 }
 
 impl Scene {
@@ -46,6 +49,7 @@ impl Scene {
             Scene::Square => Command::Music(Some(content::MUSIC_SQUARE)),
             Scene::House(r) => Command::Music(Some(r.music())),
             Scene::Arcade(r) => Command::ArcadeMusic(r),
+            Scene::Evening => Command::Music(Some(content::MUSIC_LULLABY)),
         }
     }
 }
@@ -111,6 +115,12 @@ pub enum Actor {
     Ticket,
     /// Кнопку «Иди в угут» нажали, пока голубь и житель говорят.
     CornerButton,
+    /// Солнце садится.
+    Sunset,
+    /// В этом доме погасло окошко.
+    Window(Resident),
+    /// Всходит луна.
+    Moon,
 }
 
 /// Команда оболочке.
@@ -212,6 +222,8 @@ pub struct Game {
     stamp_told: bool,
     /// Проказа на площади. В снимок не пишется: после запуска житель уже дома.
     prank: Option<Prank>,
+    /// Вечером: в чьих домах ещё горит свет.
+    lit: Vec<Resident>,
     /// Рука показывает, куда нажать.
     pointing: bool,
     paused: bool,
@@ -296,6 +308,7 @@ impl Game {
             sad_told: false,
             stamp_told: false,
             prank: None,
+            lit: Vec::new(),
             pointing: false,
             paused: false,
             saving: None,
@@ -347,6 +360,7 @@ impl Game {
             return Vec::new();
         }
         match self.scene {
+            Scene::Title if self.asleep() => town::night_targets(),
             Scene::Title => town::title_targets(),
             Scene::Square => {
                 let mut all = Vec::new();
@@ -362,6 +376,7 @@ impl Game {
                 all
             }
             Scene::Arcade(_) => self.arcade.iter().flat_map(Arcade::targets).collect(),
+            Scene::Evening => self.evening_targets(),
         }
     }
 
@@ -398,6 +413,7 @@ impl Game {
             Scene::Square => self.square_hint(),
             Scene::House(_) => self.house_hint(),
             Scene::Arcade(_) => self.arcade.as_ref().and_then(Arcade::hint),
+            Scene::Evening => self.evening_hint(),
         }
     }
 
@@ -446,7 +462,15 @@ impl Game {
                 }
             }
             Input::Step => self.step(&mut out),
-            Input::Today(date) => self.today = Some(date),
+            Input::Today(date) => {
+                let slept = self.today.is_some() && self.asleep();
+                self.today = Some(date);
+                if slept && !self.asleep() && self.scene == Scene::Title {
+                    // На ночной заставке рассвело: кнопка снова зовёт.
+                    self.awake();
+                    out.push(self.music());
+                }
+            }
             Input::Pause => {
                 if !self.paused {
                     self.paused = true;
@@ -488,7 +512,9 @@ impl Game {
             if let Some(r) = self.entering.take() {
                 self.enter_house(r, out);
             } else if self.leaving {
-                self.open(Scene::Square, out);
+                self.leave_house(out);
+            } else if self.evening_is_over() {
+                self.open(Scene::Title, out);
             }
         }
         if !self.shown {
@@ -547,9 +573,11 @@ impl Game {
         self.idle = 0;
         self.next_hint *= 2;
         match self.scene {
+            Scene::Title if self.asleep() => {}
             Scene::Title => self.say("golub-zastavka", None, out),
             Scene::Square => self.square_reminder(out),
             Scene::House(r) => self.house_reminder(r, out),
+            Scene::Evening => self.evening_reminder(out),
             // У аркады свой счёт тишины.
             Scene::Arcade(_) => {}
         }
@@ -558,6 +586,7 @@ impl Game {
     /// Первые слова сцены.
     fn greet(&mut self, out: &mut Vec<Command>) {
         match self.scene {
+            Scene::Title if self.asleep() => {}
             Scene::Title if self.first_run => {
                 self.say("golub-znakomstvo", None, out);
                 // «Привет!» голубь уже сказал, поэтому дальше сразу второй вариант.
@@ -568,6 +597,7 @@ impl Game {
             Scene::Square => self.square_opened(out),
             Scene::House(r) => self.host_greets(r, out),
             Scene::Arcade(r) => self.arcade_opened(r, out),
+            Scene::Evening => self.say("lenivets-okoshki", None, out),
         }
     }
 
@@ -671,6 +701,7 @@ impl Game {
         self.awake();
         let before = self.pokes.take();
         match self.scene {
+            Scene::Title if id == town::NIGHT => self.sound(content::CRICKET, out),
             Scene::Title => {
                 out.push(Command::Sound(content::PLAY));
                 let scene = self.start_scene();
@@ -679,6 +710,7 @@ impl Game {
             Scene::Square => self.act_on_square(id, before, out),
             Scene::House(r) => self.act_in_house(r, id, before, out),
             Scene::Arcade(r) => self.act_in_arcade(r, id, out),
+            Scene::Evening => self.act_in_the_evening(id, out),
         }
     }
 
@@ -759,7 +791,9 @@ impl Game {
         self.generation += 1;
         let op = self.op();
         self.opening = Some((op, scene));
-        out.push(Command::Music(None));
+        if !self.asleep() {
+            out.push(Command::Music(None));
+        }
         out.push(Command::OpenScene { op, scene });
     }
 
@@ -785,7 +819,7 @@ impl Game {
                 let from = std::mem::replace(&mut self.scene, scene);
                 self.failed_scene.take_if(|s| *s == scene);
                 self.entered(from);
-                out.push(scene.music());
+                out.push(self.music());
                 // Площадь пишется, когда её видно: в той же записи утро и показанная награда.
                 if let Scene::House(_) = scene {
                     self.save(out);
@@ -794,12 +828,16 @@ impl Game {
             }
             self.failed_scene = Some(scene);
             match scene {
+                // Ленивец не открыл: окошки всё равно можно погасить.
+                Scene::House(r) | Scene::Arcade(r) if self.way_out(r) == Scene::Evening => {
+                    self.open(Scene::Evening, out)
+                }
                 Scene::House(_) | Scene::Arcade(_) => {
                     // Дом прерванного задания не открылся: день остаётся как до задания.
                     self.life.leave();
                     self.open(Scene::Square, out);
                 }
-                Scene::Square => self.open(Scene::Title, out),
+                Scene::Square | Scene::Evening => self.open(Scene::Title, out),
                 // Заставка не открылась: дальше идти некуда, причину покажет оболочка.
                 Scene::Title => {}
             }
@@ -849,6 +887,7 @@ impl Game {
                 self.task = self.start_task(r);
             }
             Scene::Arcade(r) => self.set_arcade(r),
+            Scene::Evening => self.lit = Resident::ALL.to_vec(),
         }
         self.came_from = from;
     }

@@ -277,6 +277,39 @@ impl Shell {
         for _ in 0..POKES {
             self.send(Input::GoTo(Point::new(at.x + 20.0, at.y - 120.0)));
         }
+        if self.game.life().day.phase == Phase::Evening {
+            self.evening(n);
+        }
+    }
+
+    /// Вечер у Ленивца: через день по подушкам, потом гаснут окошки и всходит луна.
+    fn evening(&mut self, n: usize) {
+        if self.moving.is_some() {
+            self.arrive();
+        }
+        self.house(Resident::Kot);
+        assert!(self.moving.is_none(), "вечером ждёт один Ленивец");
+        self.visit(Resident::Lenivets);
+        self.steps(3 * HINT);
+        if n.is_multiple_of(2) {
+            self.tap(town::TICKET);
+            self.play_arcade(n as u32 / 2 % 6);
+        } else {
+            self.tap(town::DOOR);
+        }
+        assert_eq!(self.game.scene(), Scene::Evening);
+        for left in (0..6).rev() {
+            self.steps(HINT);
+            let shown = self.game.hint().expect("рука показывает на окошко");
+            self.tap(shown);
+            assert_eq!(self.game.lit().len(), left);
+        }
+        assert_eq!(self.game.life().day.phase, Phase::Night);
+        assert_eq!(self.game.scene(), Scene::Title);
+        self.steps(3 * TITLE_HINT);
+        let before = self.log.len();
+        self.tap(town::NIGHT);
+        assert!(matches!(self.log[before..], [Command::Sound(_)]));
     }
 
     /// Досматривает проказу. Каждый третий раз ребёнок кнопку не нажимает.
@@ -639,21 +672,7 @@ fn every_hero_grumbles_after_three_taps_in_turn() {
 }
 
 /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
-const NO_PLACE_YET: &[&str] = &[
-    "golub-albom",
-    "golub-okoshko",
-    "golub-poka",
-    "lenivets-vstrecha",
-    "lenivets-okoshki",
-    "lenivets-pogaslo",
-    "lenivets-konets",
-    "lenivets-poigraem",
-    "lenivets-podushki-start",
-    "lenivets-schet",
-    "lenivets-podushki-podskazka",
-    "lenivets-podushki-pomoshch",
-    "lenivets-podushki-konets",
-];
+const NO_PLACE_YET: &[&str] = &["golub-albom"];
 
 /// Все реплики, которые прозвучали в пробежке по всем местам игры за много дней.
 fn everything_said() -> std::collections::BTreeSet<&'static str> {
@@ -1847,5 +1866,176 @@ fn pranks_come_after_letters_once_a_day_and_not_twice_by_the_same() {
     assert!(
         pranks * 10 > days * 7 && pranks < days,
         "{pranks} из {days}"
+    );
+}
+
+/// Вечер пятого дня: письма доставлены, тележка на площади.
+fn at_sunset() -> Snapshot {
+    let mut snapshot = free_play();
+    snapshot.life.day = Day {
+        phase: Phase::Evening,
+        date: Some(5),
+        games: 3,
+        delivered: vec![Resident::Kot],
+        ..Day::default()
+    };
+    snapshot
+}
+
+/// Все дома, кроме последних `left`, уже спят.
+fn put_out(s: &mut Shell, left: usize) {
+    while s.game.lit().len() > left {
+        s.house(s.game.lit()[0]);
+    }
+}
+
+fn at_the_windows() -> Shell {
+    let mut s = Shell::new(Some(at_sunset()));
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    s.visit(Resident::Lenivets);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.scene(), Scene::Evening);
+    s
+}
+
+#[test]
+fn evening_begins_after_the_last_reward_and_only_the_sloth_opens() {
+    let mut snapshot = at_sunset();
+    snapshot.life.day.phase = Phase::Free;
+    snapshot.life.day.games = 2;
+    let mut s = Shell::new(Some(snapshot));
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    s.visit(Resident::Kot);
+    s.solve(0);
+    s.log.clear();
+    if s.game.scene() != Scene::Square {
+        s.tap(town::DOOR);
+    }
+    assert_eq!(s.game.scene(), Scene::Square);
+    assert!(s.log.contains(&Command::React(Actor::Sunset)));
+    let music = |c: &&Command| matches!(c, Command::Music(Some(_)));
+    let last = s.log.iter().rfind(music);
+    assert_eq!(last, Some(&Command::Music(Some(content::MUSIC_EVENING))));
+    for r in Resident::ALL.into_iter().filter(|r| r.at_home_by_day()) {
+        s.house(r);
+        assert!(s.moving.is_none(), "{r:?} уже собирается спать");
+    }
+    s.visit(Resident::Lenivets);
+}
+
+#[test]
+fn evening_arcade_is_offered_once_and_is_not_counted() {
+    let mut s = Shell::new(Some(at_sunset()));
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    s.visit(Resident::Lenivets);
+    assert_eq!(s.lines()[s.lines().len() - 1], "lenivets-poigraem");
+    s.tap(town::TICKET);
+    assert_eq!(s.game.scene(), Scene::Arcade(Resident::Lenivets));
+    assert_eq!(s.game.life().day.games, 3);
+    s.tap(arcade::BACK);
+    assert_eq!(s.game.scene(), Scene::Evening);
+    assert_eq!(s.game.life().day.phase, Phase::Evening);
+}
+
+#[test]
+fn windows_go_out_note_by_note_and_the_moon_rises_after_the_last() {
+    let mut s = at_the_windows();
+    s.log.clear();
+    for (i, r) in Resident::ALL.into_iter().rev().enumerate() {
+        s.house(r);
+        let from = s
+            .log
+            .iter()
+            .position(|c| *c == Command::React(Actor::Window(r)));
+        assert_eq!(
+            s.log[from.unwrap() + 1],
+            Command::Sound(content::WINDOWS[i])
+        );
+        let moon = s.log.contains(&Command::React(Actor::Moon));
+        assert_eq!(moon, i == 5);
+        s.house(r);
+    }
+    let said = s.lines();
+    assert!(said[said.len() - 2].starts_with("lenivets-konets"));
+    assert!(said[said.len() - 1].starts_with("golub-poka"));
+    assert_eq!(s.saved.last().unwrap().life.day.phase, Phase::Night);
+    assert_eq!(s.game.scene(), Scene::Title);
+    assert!(
+        !s.log.iter().skip(1).any(|c| *c == Command::Music(None)),
+        "колыбельная не рвётся"
+    );
+}
+
+#[test]
+fn interrupted_goodbye_starts_again_from_all_the_windows() {
+    let mut s = at_the_windows();
+    put_out(&mut s, 2);
+    let mut s = Shell::new(s.saved.last().cloned());
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    assert_eq!(s.game.scene(), Scene::Square);
+    s.visit(Resident::Lenivets);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.lit().len(), 6);
+}
+
+#[test]
+fn sleeping_town_answers_with_a_cricket_until_the_next_day() {
+    let mut s = at_the_windows();
+    put_out(&mut s, 0);
+    let night = s.saved.last().cloned();
+    for mut s in [s, Shell::new(night)] {
+        s.send(Input::Today(5));
+        s.log.clear();
+        s.steps(20 * TITLE_HINT);
+        assert_eq!(s.log, [], "ночью никто не зовёт");
+        let before = s.game.life().clone();
+        for _ in 0..3 {
+            s.tap(town::NIGHT);
+        }
+        let cricket = |c: &Command| matches!(c, Command::Sound(x) if content::CRICKET.contains(x));
+        assert!(s.log.len() == 3 && s.log.iter().all(cricket));
+        assert_eq!(*s.game.life(), before);
+        s.log.clear();
+        s.send(Input::Today(6));
+        assert_eq!(s.log, [Command::Music(Some(content::MUSIC_TITLE))]);
+        s.steps(TITLE_HINT);
+        assert!(s.lines()[0].starts_with("golub-zastavka"));
+        s.tap(town::PLAY);
+        assert_eq!(s.game.scene(), Scene::Square);
+        assert_eq!(s.game.life().day.phase, Phase::Choosing);
+    }
+}
+
+#[test]
+fn goodbye_plays_to_the_end_even_after_midnight() {
+    let mut s = at_the_windows();
+    put_out(&mut s, 3);
+    s.send(Input::Today(6));
+    put_out(&mut s, 0);
+    assert_eq!(s.game.scene(), Scene::Title);
+    assert_eq!(s.game.life().day.phase, Phase::Night);
+    assert!(!s.game.asleep(), "утро уже наступило");
+    s.tap(town::PLAY);
+    assert_eq!(s.game.life().day.phase, Phase::Choosing);
+}
+
+#[test]
+fn evening_that_does_not_load_still_ends_the_day_later() {
+    let mut s = Shell::new(Some(at_sunset()));
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    s.fail_scene = Some(Scene::House(Resident::Lenivets));
+    s.house(Resident::Lenivets);
+    if s.moving.is_some() {
+        s.arrive();
+    }
+    assert_eq!(
+        s.game.scene(),
+        Scene::Evening,
+        "окошки можно погасить и без комнаты"
     );
 }
