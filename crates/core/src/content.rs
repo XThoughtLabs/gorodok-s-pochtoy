@@ -172,5 +172,6 @@ pub fn effects() -> Vec<&'static str> {
     let mut all = vec![PIGEON_NOTE, YAWN];
     all.extend(turns.into_iter().flatten());
     all.extend(Resident::ALL.map(Resident::note));
+    all.extend(crate::arcade::effects());
     all
 }

@@ -6,6 +6,7 @@
 
 use crate::pixels;
 use crate::{make_dir, open_rgba, read_json, save_png};
+use arcades_view::resursy::{ARKADY, CHASTI_MUZYKI};
 use image::{imageops, RgbaImage};
 use kit::assets::Manifest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -343,8 +344,13 @@ fn sounds(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String>
     let sources = read_json(&src.join("gotovye/istochniki.json"))?;
     let mut borrowed = String::new();
     let short = gorodok_core::content::effects();
+    let arcades = ARKADY
+        .iter()
+        .flat_map(|a| CHASTI_MUZYKI.map(|part| format!("muz-{}-{part}", a.kod)));
     let names = MUSIC
         .iter()
+        .map(|m| m.to_string())
+        .chain(arcades)
         .map(|m| format!("muzyka/{m}"))
         .chain(short.iter().map(|z| format!("zvuki/{z}")));
     for folder in ["zvuki", "muzyka"] {

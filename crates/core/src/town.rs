@@ -25,6 +25,8 @@ impl Point {
 pub const PLAY: TargetId = TargetId(1);
 pub const DOOR: TargetId = TargetId(2);
 pub const HOST: TargetId = TargetId(3);
+/// Картинка аркады в комнате.
+pub const TICKET: TargetId = TargetId(4);
 pub const POST: TargetId = TargetId(10);
 pub const FOUNTAIN: TargetId = TargetId(11);
 pub const TREE: TargetId = TargetId(12);
@@ -127,6 +129,22 @@ pub fn room_targets(r: Resident) -> Vec<Target> {
             rect(HOST, 1420, 560, 260, 460),
         ],
     }
+}
+
+/// Размер картинки аркады.
+pub const TICKET_SIZE: (i32, i32) = (440, 340);
+
+/// Картинка аркады висит там, где не закрывает сделанное: гостей с пирогом, собранный
+/// механизм, кузнечика, холодную печку.
+pub fn ticket_target(r: Resident) -> Target {
+    let (x, y) = match r {
+        Resident::Enot => (740, 50),
+        Resident::Belka | Resident::Lenivets => (740, 260),
+        Resident::Yozh => (740, 630),
+        Resident::Kot => (780, 730),
+        Resident::Drakonchik => (740, 690),
+    };
+    rect(TICKET, x, y, TICKET_SIZE.0, TICKET_SIZE.1)
 }
 
 /// Где тележка стоит в начале игры.
@@ -326,7 +344,9 @@ mod tests {
     fn targets_of_every_scene_follow_the_size_rule() {
         assert_eq!(check_targets(&title_targets()), Ok(()));
         for r in Resident::ALL {
-            assert_eq!(check_targets(&room_targets(r)), Ok(()));
+            let mut room = room_targets(r);
+            room.push(ticket_target(r));
+            assert_eq!(check_targets(&room), Ok(()), "{r:?}");
         }
         for n in 0..=3 {
             for phase in [Phase::Choosing, Phase::Free, Phase::Road(Resident::Kot)] {

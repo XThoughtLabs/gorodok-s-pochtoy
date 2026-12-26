@@ -195,17 +195,19 @@ macro_rules! each {
     };
 }
 
-/// Сколько ступеней сложности у задания этого хозяина; ноль, если задания нет.
+/// Сколько ступеней сложности у задания этого хозяина; ноль, если задания нет. Задание
+/// Дракончика это его аркада, полёт на шаре.
 pub fn steps_of(r: Resident) -> u8 {
     match r {
-        Resident::Enot | Resident::Belka | Resident::Yozh => 3,
+        Resident::Enot | Resident::Belka | Resident::Yozh | Resident::Drakonchik => 3,
         Resident::Kot => 4,
-        Resident::Drakonchik | Resident::Lenivets => 0,
+        Resident::Lenivets => 0,
     }
 }
 
 impl Task {
-    /// Начинает задание хозяина с нужного раунда. `None`, если задания у него нет.
+    /// Начинает задание хозяина с нужного раунда. `None`, если в комнате делать нечего:
+    /// Дракончик зовёт летать, а Ленивец днём спит.
     pub fn new(r: Resident, difficulty: u8, seed: u32, round: u8) -> Option<Task> {
         let mut task = match r {
             Resident::Enot => Task::Hide(hide::Hide::new(round)),

@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+arcades-view = { path = "../arcades-view" }
 contract = { path = "../contract" }
 gorodok-core = { path = "../core" }
 kit = { path = "../kit" }

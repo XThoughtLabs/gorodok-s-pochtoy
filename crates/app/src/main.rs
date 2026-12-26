@@ -10,16 +10,19 @@
 )]
 
 mod art;
+mod band;
 mod dates;
 mod files;
 mod journal;
 mod motion;
+mod stage;
 mod title;
 mod view;
 mod voice;
 mod zastavka;
 
 use art::{Loading, Town};
+use band::Band;
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
@@ -39,6 +42,7 @@ use macroquad::miniquad;
 use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride, Slides};
+use stage::Stage;
 use std::time::{Duration, Instant};
 use title::Title;
 use voice::Voice;
@@ -232,6 +236,8 @@ struct Shell {
     title: Option<Title>,
     /// Фон открытой комнаты.
     room: Option<Texture2D>,
+    /// Картинки аркады, пока открыт дом или она сама.
+    stage: Stage,
     /// Что сейчас нарисовано. От сцены ядра отстаёт на время занавеса.
     shown: Scene,
     curtain: Curtain,
@@ -247,6 +253,8 @@ struct Shell {
     /// Дата, которую ядро уже знает.
     date: Option<i32>,
     sounds: Sounds,
+    /// Музыка аркады.
+    band: Option<Band>,
     voice: Voice,
     /// Ядру уже сказано, что новую сцену видно.
     told_shown: bool,
@@ -307,6 +315,20 @@ impl Shell {
             Command::Music(code) => {
                 self.sounds.fade_intro();
                 self.sounds.set_music(code);
+                if let Some(b) = &mut self.band {
+                    b.leave();
+                }
+            }
+            Command::ArcadeMusic(r) => self.band = Some(Band::begin(r, &self.sounds)),
+            Command::Layers(n) => {
+                if let Some(b) = &mut self.band {
+                    b.layers(n);
+                }
+            }
+            Command::Finale => {
+                if let Some(b) = &mut self.band {
+                    b.finale(&self.sounds);
+                }
             }
             Command::React(who) => self.reactions.start(who, self.now),
             Command::Move { op, path } => {
@@ -364,29 +386,45 @@ impl Shell {
         self.sounds.remove(content::MUSIC_INTRO);
         let (keep, result) = match scene {
             Scene::Title => (
-                content::MUSIC_TITLE,
+                vec![content::MUSIC_TITLE.to_string()],
                 Title::load(&self.manifest).await.map(|mut t| {
                     t.finish();
                     self.title = Some(t);
                     None
                 }),
             ),
-            Scene::Square => (content::MUSIC_SQUARE, Ok(None)),
-            Scene::House(r) => (r.music(), art::load_room(&self.manifest, r).await.map(Some)),
+            Scene::Square => {
+                self.stage.clear(None);
+                (vec![content::MUSIC_SQUARE.to_string()], Ok(None))
+            }
+            Scene::House(r) => {
+                // Без плитки аркады комната всё равно открывается.
+                if let Err(e) = self.stage.load_ticket(r).await {
+                    self.journal.line(&format!("plitka {r:?}: {e}"));
+                }
+                (
+                    vec![r.music().to_string()],
+                    art::load_room(&self.manifest, r).await.map(Some),
+                )
+            }
+            Scene::Arcade(r) => (
+                band::codes(r).to_vec(),
+                self.stage.load_arcade(r).await.map(|()| None),
+            ),
         };
         for code in all_music() {
             // Музыка площади остаётся в памяти: на площадь возвращаются чаще всего.
-            if code != keep && code != content::MUSIC_SQUARE {
-                self.sounds.remove(code);
+            if !keep.contains(&code) && code != content::MUSIC_SQUARE {
+                self.sounds.remove(&code);
             }
         }
         let host = match scene {
-            Scene::House(r) => Some(r),
+            Scene::House(r) | Scene::Arcade(r) => Some(r),
             _ => None,
         };
         let day = &self.game.life().day;
         let with_letter = matches!(day.phase, Phase::Road(_)) || day.task.is_some_and(|t| t.letter);
-        if host.is_some() && with_letter {
+        if matches!(scene, Scene::House(_)) && with_letter {
             let code = content::MUSIC_REWARD;
             add_sound(&mut self.sounds, &self.manifest, code, &mut self.journal).await;
         }
@@ -396,7 +434,9 @@ impl Shell {
         let result = match result {
             Ok(room) => {
                 self.room = room;
-                add_sound(&mut self.sounds, &self.manifest, keep, &mut self.journal).await;
+                for code in &keep {
+                    add_sound(&mut self.sounds, &self.manifest, code, &mut self.journal).await;
+                }
                 OpResult::Done
             }
             Err(e) => {
@@ -419,6 +459,10 @@ impl Shell {
         }
         self.journal.flush();
         self.tell(Input::Finished(op, result));
+        // Сцене нужно начальное состояние аркады раньше первого шага.
+        if let Some(a) = self.game.arcade() {
+            self.stage.update(a, 0.0);
+        }
     }
 
     /// Жест распознан: отклик на экране и действие для ядра.
@@ -505,6 +549,10 @@ impl Shell {
             self.tell(Input::Finished(op, OpResult::Done));
             self.ride.take_if(|r| r.op == op);
         }
+        if let Some(a) = self.game.arcade() {
+            self.stage
+                .update(a, 1.0 / contract::STEPS_PER_SECOND as f32);
+        }
         if let Some(task) = self.game.task() {
             let deal = self.rooms_opened * 256 + task.round() as u32;
             self.slides.step(deal, &view::rests(task), self.drag());
@@ -525,6 +573,7 @@ impl Shell {
         clear_background(BACKDROP);
         let moment = view::Moment {
             game: &self.game,
+            stage: &self.stage,
             slides: &self.slides,
             reactions: &self.reactions,
             now: self.now,
@@ -538,6 +587,11 @@ impl Shell {
         };
         match (self.shown, &self.room) {
             (Scene::House(r), Some(back)) => view::room(painter, &self.town, back, r, &moment),
+            (Scene::Arcade(_), _) => {
+                if let Some(a) = self.game.arcade() {
+                    self.stage.draw(painter, &self.town, a);
+                }
+            }
             (Scene::Title, _) => {
                 if let Some(t) = &self.title {
                     let pressed = self.pressed == Some(town::PLAY);
@@ -587,13 +641,15 @@ impl Shell {
     }
 }
 
-fn all_music() -> Vec<&'static str> {
+fn all_music() -> Vec<String> {
     let mut all = vec![
         content::MUSIC_TITLE,
         content::MUSIC_SQUARE,
         content::MUSIC_REWARD,
     ];
     all.extend(content::Resident::ALL.map(content::Resident::music));
+    let mut all: Vec<String> = all.into_iter().map(str::to_string).collect();
+    all.extend(content::Resident::ALL.into_iter().flat_map(band::codes));
     all
 }
 
@@ -780,6 +836,7 @@ async fn main() {
         town,
         title: Some(title),
         room: None,
+        stage: Stage::default(),
         shown: Scene::Title,
         curtain: Curtain::Open,
         ride: None,
@@ -791,6 +848,7 @@ async fn main() {
         finger: None,
         date: None,
         sounds,
+        band: None,
         voice: Voice::default(),
         told_shown: false,
         store,
@@ -866,6 +924,9 @@ async fn main() {
                 paused = true;
                 shell.tell(Input::Pause);
                 shell.sounds.pause();
+                if let Some(b) = &mut shell.band {
+                    b.paused();
+                }
                 shell.journal.flush();
             }
         }
@@ -897,6 +958,7 @@ async fn main() {
             shell.tell_shown();
             shell.voice_tick(frame_seconds as f32);
             shell.sounds.tick(seconds);
+            shell.band.take_if(|b| !b.tick(seconds, &shell.sounds));
             shell.curtain.tick(seconds);
         }
 
@@ -1009,10 +1071,10 @@ mod asset_tests {
         // У дома ленивца днём музыки нет: дом закрыт.
         let music = super::all_music()
             .into_iter()
-            .filter(|&c| c != Resident::Lenivets.music());
-        let all = content::effects().into_iter().chain(music);
-        for code in all.chain([content::MUSIC_INTRO]) {
-            check_sound(&m, code);
+            .filter(|c| c != Resident::Lenivets.music());
+        let all = content::effects().into_iter().map(str::to_string);
+        for code in all.chain(music).chain([content::MUSIC_INTRO.to_string()]) {
+            check_sound(&m, &code);
         }
     }
 

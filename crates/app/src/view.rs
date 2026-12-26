@@ -6,6 +6,7 @@ pub use room::{rests, room};
 
 use crate::art::{anim, Town};
 use crate::motion::{bell_angle, ease, hop, pop, stamp_flight, Reactions, Slides, LETTER_FLIGHT};
+use crate::stage::Stage;
 use contract::{TargetId, CANVAS_H, CANVAS_W};
 use gorodok_core::content::Resident;
 use gorodok_core::day::Phase;
@@ -23,6 +24,8 @@ const SHADOW: Color = Color::new(0.12, 0.16, 0.05, 0.42);
 /// Что нужно знать для рисования кадра.
 pub struct Moment<'a> {
     pub game: &'a Game,
+    /// Картинки аркады этого дома.
+    pub stage: &'a Stage,
     /// Где сейчас предметы задания.
     pub slides: &'a Slides,
     pub reactions: &'a Reactions,

@@ -381,7 +381,7 @@ mod tests {
             for n in 1..=3 {
                 let r = if n <= norm {
                     assert_eq!(l.day.phase, Phase::Choosing, "норма {norm}, игра {n}");
-                    assert_eq!(l.day.letters.len(), MAX_ENVELOPES.min(5 - n as usize));
+                    assert_eq!(l.day.letters.len(), MAX_ENVELOPES);
                     deliver(&mut l)
                 } else {
                     assert_eq!(l.day.phase, Phase::Free);

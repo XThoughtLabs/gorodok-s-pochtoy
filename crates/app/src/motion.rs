@@ -80,6 +80,7 @@ pub fn reaction_seconds(who: Actor) -> f32 {
         Actor::Gift(_) => 2.2,
         Actor::Thing(_) => 0.8,
         Actor::Round => 2.0,
+        Actor::Ticket => 0.6,
     }
 }
 

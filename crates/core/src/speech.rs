@@ -25,6 +25,8 @@ pub enum Cue {
     Stamp(Resident),
     /// На площади появляется подарок.
     Gift(Resident),
+    /// В комнате появляется картинка аркады.
+    Ticket,
 }
 
 impl Talk {

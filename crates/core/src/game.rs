@@ -8,13 +8,16 @@
 //! - говорит кто-то один: очередь речи своя у каждой сцены и начинается, когда сцену
 //!   уже видно ([`Input::Shown`]).
 //!
-//! Что происходит на площади, написано в `square`, задания в домиках ведёт `house`.
+//! Что происходит на площади, написано в `square`, задания в домиках ведёт `house`,
+//! аркады ведёт `arcade`.
 
+mod arcade;
 mod house;
 mod square;
 #[cfg(test)]
 mod tests;
 
+use crate::arcade::Arcade;
 use crate::content::{self, Resident};
 use crate::day::{Life, Phase, Reward};
 use crate::lines::{self, Line, Speaker};
@@ -22,7 +25,7 @@ use crate::save::Snapshot;
 use crate::speech::{Cue, Speech, Talk};
 use crate::tasks::Task;
 use crate::town::{self, Point};
-use contract::{Action, Target, TargetId, STEPS_PER_SECOND};
+use contract::{Action, Event, Target, TargetId, STEPS_PER_SECOND};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,14 +33,17 @@ pub enum Scene {
     Title,
     Square,
     House(Resident),
+    /// Мини-аркада этого жителя.
+    Arcade(Resident),
 }
 
 impl Scene {
-    fn music(self) -> &'static str {
+    fn music(self) -> Command {
         match self {
-            Scene::Title => content::MUSIC_TITLE,
-            Scene::Square => content::MUSIC_SQUARE,
-            Scene::House(r) => r.music(),
+            Scene::Title => Command::Music(Some(content::MUSIC_TITLE)),
+            Scene::Square => Command::Music(Some(content::MUSIC_SQUARE)),
+            Scene::House(r) => Command::Music(Some(r.music())),
+            Scene::Arcade(r) => Command::ArcadeMusic(r),
         }
     }
 }
@@ -99,14 +105,22 @@ pub enum Actor {
     Thing(TargetId),
     /// Раунд собран: механизм крутится, гости рады.
     Round,
+    /// В комнате появилась картинка аркады.
+    Ticket,
 }
 
 /// Команда оболочке.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Sound(&'static str),
-    /// Сменить музыку; `None` значит плавно убрать.
+    /// Сменить музыку; `None` значит плавно убрать, в том числе музыку аркады.
     Music(Option<&'static str>),
+    /// Музыка аркады: вступление, за ним мелодия из трёх слоёв.
+    ArcadeMusic(Resident),
+    /// Какие слои мелодии слышны: 0 один, 1 два, 2 все три.
+    Layers(i32),
+    /// Аркада пройдена: слои смолкают, звучит конец мелодии.
+    Finale,
     React(Actor),
     /// Провезти тележку по точкам.
     Move {
@@ -173,10 +187,23 @@ pub struct Game {
     life: Life,
     /// Сегодняшняя дата; `None`, пока оболочка её не сказала.
     today: Option<i32>,
+    /// Откуда пришли в эту сцену.
+    came_from: Scene,
     /// Задание в открытом доме.
     task: Option<Task>,
     /// Задание, пройденное в этом доме, и его награда.
     done: Option<Reward>,
+    /// Хозяин зовёт в аркаду: её картинка в комнате.
+    ticket: bool,
+    /// Сколько раз о ней уже напоминали.
+    ticket_reminders: u32,
+    /// Открытая аркада и события её начала, пока сцену не видно.
+    arcade: Option<Arcade>,
+    first_events: Vec<Event>,
+    /// Когда Ёж в последний раз хвалил скорость карусели.
+    faster_at: Option<u64>,
+    /// Енот уже сказал, что кустик загрустил.
+    sad_told: bool,
     /// Марку за последнюю доставку уже показали.
     stamp_told: bool,
     /// Рука показывает, куда нажать.
@@ -252,8 +279,15 @@ impl Game {
             cart,
             life: life.tidy(seed),
             today: None,
+            came_from: Scene::Title,
             task: None,
             done: None,
+            ticket: false,
+            ticket_reminders: 0,
+            arcade: None,
+            first_events: Vec::new(),
+            faster_at: None,
+            sad_told: false,
             stamp_told: false,
             pointing: false,
             paused: false,
@@ -311,8 +345,10 @@ impl Game {
             Scene::House(r) => {
                 let mut all = town::room_targets(r);
                 all.extend(self.task.iter().flat_map(Task::targets));
+                all.extend(self.ticket.then(|| town::ticket_target(r)));
                 all
             }
+            Scene::Arcade(_) => self.arcade.iter().flat_map(Arcade::targets).collect(),
         }
     }
 
@@ -330,6 +366,15 @@ impl Game {
         self.done
     }
 
+    /// Висит ли в комнате картинка аркады.
+    pub fn ticket(&self) -> bool {
+        self.ticket
+    }
+
+    pub fn arcade(&self) -> Option<&Arcade> {
+        self.arcade.as_ref()
+    }
+
     /// Куда показывает рука.
     pub fn hint(&self) -> Option<TargetId> {
         if self.paused || self.opening.is_some() || self.moving.is_some() {
@@ -339,6 +384,7 @@ impl Game {
             Scene::Title => None,
             Scene::Square => self.square_hint(),
             Scene::House(_) => self.house_hint(),
+            Scene::Arcade(_) => self.arcade.as_ref().and_then(Arcade::hint),
         }
     }
 
@@ -441,6 +487,7 @@ impl Game {
                 instead: talk.instead,
             });
             match talk.cue {
+                Some(Cue::Ticket) => self.show_ticket(out),
                 Some(Cue::Stamp(r)) => {
                     self.stamp_told = true;
                     out.push(Command::React(Actor::Stamp(r)));
@@ -469,6 +516,10 @@ impl Game {
             return;
         }
         self.clock += 1;
+        if let Scene::Arcade(r) = self.scene {
+            self.arcade_step(r, out);
+            return;
+        }
         self.task_step(out);
         if !self.speech.quiet() || self.moving.is_some() {
             return;
@@ -483,6 +534,8 @@ impl Game {
             Scene::Title => self.say("golub-zastavka", None, out),
             Scene::Square => self.square_reminder(out),
             Scene::House(r) => self.house_reminder(r, out),
+            // У аркады свой счёт тишины.
+            Scene::Arcade(_) => {}
         }
     }
 
@@ -498,6 +551,7 @@ impl Game {
             Scene::Title => self.say("golub-zastavka", None, out),
             Scene::Square => self.square_opened(out),
             Scene::House(r) => self.host_greets(r, out),
+            Scene::Arcade(r) => self.arcade_opened(r, out),
         }
     }
 
@@ -601,6 +655,7 @@ impl Game {
             }
             Scene::Square => self.act_on_square(id, before, out),
             Scene::House(r) => self.act_in_house(r, id, before, out),
+            Scene::Arcade(r) => self.act_in_arcade(r, id, out),
         }
     }
 
@@ -703,10 +758,10 @@ impl Game {
         if let Some((_, scene)) = self.opening.filter(|(o, _)| *o == op) {
             self.opening = None;
             if result == OpResult::Done {
-                self.scene = scene;
+                let from = std::mem::replace(&mut self.scene, scene);
                 self.failed_scene.take_if(|s| *s == scene);
-                self.entered(scene);
-                out.push(Command::Music(Some(scene.music())));
+                self.entered(from);
+                out.push(scene.music());
                 // Площадь пишется, когда её видно: в той же записи утро и показанная награда.
                 if let Scene::House(_) = scene {
                     self.save(out);
@@ -715,7 +770,7 @@ impl Game {
             }
             self.failed_scene = Some(scene);
             match scene {
-                Scene::House(_) => {
+                Scene::House(_) | Scene::Arcade(_) => {
                     // Дом прерванного задания не открылся: день остаётся как до задания.
                     self.life.leave();
                     self.open(Scene::Square, out);
@@ -752,14 +807,26 @@ impl Game {
     }
 
     /// Сцена открыта: состояние дня меняется только теперь, после удачного перехода.
-    fn entered(&mut self, scene: Scene) {
+    fn entered(&mut self, from: Scene) {
         self.task = None;
-        self.done = None;
-        match scene {
+        self.arcade = None;
+        self.ticket = false;
+        self.ticket_reminders = 0;
+        match self.scene {
             Scene::Title => {}
-            Scene::Square => self.life.leave(),
-            Scene::House(r) => self.task = self.start_task(r),
+            Scene::Square => {
+                self.done = None;
+                self.life.leave();
+            }
+            // После полёта за искорками задание уже пройдено, второе не начинается.
+            Scene::House(r) if from == Scene::Arcade(r) && self.done.is_some() => {}
+            Scene::House(r) => {
+                self.done = None;
+                self.task = self.start_task(r);
+            }
+            Scene::Arcade(r) => self.set_arcade(r),
         }
+        self.came_from = from;
     }
 }
 

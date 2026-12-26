@@ -1,9 +1,17 @@
 [package]
 name = "arcades-view"
-description = "Сцены мини-аркад. Папкой владеет задание «Разработать мини-аркады для игры»"
+description = "Сцены мини-аркад: что нарисовать по состоянию игры. Папкой владеет задание «Разработать мини-аркады для игры»"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Зависимости добавляет задание мини-аркад: contract для правил, kit для сцен.
 [dependencies]
+arcades = { path = "../arcades" }
+contract = { path = "../contract" }
+
+[dev-dependencies]
+# Где на холсте части кукол считает тот же код, что рисует их в игре.
+kit = { path = "../kit" }
+# Размеры и края картинок в проверках. Версия та же, что у macroquad.
+image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg"] }
+serde_json.workspace = true

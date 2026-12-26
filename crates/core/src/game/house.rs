@@ -38,16 +38,35 @@ impl Game {
     }
 
     pub(super) fn host_greets(&mut self, r: Resident, out: &mut Vec<Command>) {
+        if self.done.is_some() {
+            // Вернулись из полёта с искорками.
+            self.thank(r, out);
+            return;
+        }
         let started = self.life.day.task;
-        if started.is_some_and(|t| t.letter) {
+        if self.came_from == Scene::Arcade(r) {
+            // Полёт прервали: здороваться второй раз незачем.
+        } else if started.is_some_and(|t| t.letter) {
             self.sound(content::LETTER_OPENED, out);
             self.say(&format!("{}-pismo", r.code()), None, out);
         } else {
             self.say(&format!("{}-gosti", r.code()), None, out);
         }
+        if started.is_none() {
+            return;
+        }
+        let request = self.request(r);
         if self.task.is_some() {
-            let request = self.request(r);
             self.then(&request);
+        } else {
+            self.then_show(&request, Cue::Ticket);
+        }
+    }
+
+    /// Картинка аркады появляется вместе со словами хозяина.
+    pub(super) fn show_ticket(&mut self, out: &mut Vec<Command>) {
+        if !std::mem::replace(&mut self.ticket, true) {
+            out.push(Command::React(Actor::Ticket));
         }
     }
 
@@ -57,6 +76,10 @@ impl Game {
         }
         match &self.task {
             Some(t) if t.status() == Status::Running => t.hint(),
+            // Об игре по желанию рука напоминает один раз, потом показывает на дверь.
+            _ if self.ticket && (self.done.is_none() || self.ticket_reminders == 1) => {
+                Some(town::TICKET)
+            }
             _ => Some(town::DOOR),
         }
     }
@@ -71,6 +94,14 @@ impl Game {
             .is_some_and(|t| t.status() == Status::Running)
         {
             self.help(r, out);
+        } else if self.task.is_none() && self.life.day.task.is_some() {
+            let request = self.request(r);
+            self.then_show(&request, Cue::Ticket);
+        } else if self.ticket {
+            self.ticket_reminders += 1;
+            if self.ticket_reminders == 1 {
+                self.then(&format!("{}-poigraem", r.code()));
+            }
         }
     }
 
@@ -107,6 +138,10 @@ impl Game {
             town::HOST => {
                 self.pokes = before;
                 self.poke(Speaker::Resident(r), r.note(), None, out);
+            }
+            town::TICKET => {
+                self.sound(content::TAKEN, out);
+                self.open(Scene::Arcade(r), out);
             }
             _ => self.play(Action::Target(id), out),
         }
@@ -214,17 +249,28 @@ impl Game {
         }
     }
 
-    /// Задание пройдено. Доставка, марка, подарок и счёт игр уходят в одну запись.
     fn finished_task(&mut self, r: Resident, out: &mut Vec<Command>) {
         let hints = match self.task.as_ref().map(Task::status) {
             Some(Status::Finished { hints_after_misses }) => hints_after_misses,
             _ => 0,
         };
-        let (repair, fixed) = REPAIRS[self.repair()];
+        self.count_task(r, hints, out);
+        self.thank(r, out);
+    }
+
+    /// Задание пройдено. Доставка, марка, подарок и счёт игр уходят в одну запись.
+    pub(super) fn count_task(&mut self, r: Resident, hints: u32, out: &mut Vec<Command>) {
+        debug_assert_eq!(self.life.day.task.map(|t| t.who), Some(r));
         self.done = self.life.finish(hints);
+        self.stamp_told = !self.done.is_some_and(|d| d.letter);
         self.save(out);
+    }
+
+    /// Хозяин благодарит, марка летит в альбом, потом он зовёт поиграть.
+    fn thank(&mut self, r: Resident, out: &mut Vec<Command>) {
         out.push(Command::React(Actor::Resident(r)));
         if r == Resident::Yozh {
+            let (repair, fixed) = REPAIRS[self.repair()];
             self.sound(fixed, out);
             self.say(&format!("yozh-gotovo-{repair}"), None, out);
             self.then("yozh-spasibo");
@@ -233,8 +279,8 @@ impl Game {
         }
         if self.done.is_some_and(|d| d.letter) {
             out.push(Command::Music(Some(content::MUSIC_REWARD)));
-            self.stamp_told = false;
             self.then_show("golub-marka", Cue::Stamp(r));
         }
+        self.then_show(&format!("{}-poigraem", r.code()), Cue::Ticket);
     }
 }

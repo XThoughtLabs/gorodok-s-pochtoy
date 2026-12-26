@@ -30,6 +30,9 @@ const PIECE_AT: (f32, f32) = (1535.0, 585.0);
 /// Полка, на которой стоит то, что чинит Ёж: середина низа и высота вещи.
 const BROKEN: (f32, f32, f32) = (466.0, 309.0, 212.0);
 
+/// Дверца котла Дракончика: середина и радиус отверстия.
+const FIREBOX: (f32, f32, f32) = (955.0, 506.0, 63.0);
+
 /// Места предметов задания. Кусочек гостя лежит у пирога, пока гостю его не дали.
 pub fn rests(task: &Task) -> Vec<(TargetId, Rest)> {
     let at = |p: (i32, i32), size: f32| Rest {
@@ -115,6 +118,9 @@ pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m:
     if r == Resident::Yozh {
         pen.broken_thing(m.game);
     }
+    if r == Resident::Drakonchik && m.game.done().is_some() {
+        pen.fire();
+    }
     if r == Resident::Kot {
         pen.behind_the_table(back);
     } else {
@@ -135,6 +141,7 @@ pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m:
     if let Some((x, y, w, who)) = pen.stamp(pigeon.0, pigeon.1 - 90.0) {
         pen.stamp_picture(x, y, w, who);
     }
+    pen.ticket(r);
     pen.hand();
 }
 
@@ -168,6 +175,21 @@ impl Pen<'_> {
         let art = self.art;
         let cross = self.m.cross(Speaker::Pigeon);
         self.puppet(&art.pigeon, anim, time, x, y, PIGEON_HEIGHT, false, cross);
+    }
+
+    /// Плитка аркады: хозяин зовёт поиграть. Она выскакивает и чуть покачивается.
+    fn ticket(&mut self, r: Resident) {
+        if !self.m.game.ticket() {
+            return;
+        }
+        let (x, y, w, h) = town::ticket_target(r).shape.bounds();
+        let (x, y) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
+        let age = self.m.reactions.age(Actor::Ticket, self.m.now);
+        let calls = 1.0 + 0.015 * (self.m.now * 3.0).sin();
+        let size = age.map_or(calls, |a| pop(a / 0.5)) * pressed_scale(self.m, town::TICKET);
+        let (art, stage, now) = (self.art, self.m.stage, self.m.now);
+        self.shadow(x, y + h as f32 * 0.54, w as f32 * 0.42 * size);
+        stage.draw_ticket(self.painter, art, r, x, y, size, now);
     }
 
     /// Насколько предмет качнулся после нажатия, в градусах.
@@ -419,6 +441,33 @@ impl Pen<'_> {
         }
         if fixed {
             self.stars(x, base - h * 0.6, (now * 0.5).fract(), 5);
+        }
+    }
+
+    /// Искорки собраны: в котле Дракончика снова горит огонь.
+    fn fire(&mut self) {
+        let (x, y, r) = FIREBOX;
+        let now = self.m.now;
+        let warm = 0.85 + 0.08 * (now * 7.0).sin() + 0.05 * (now * 11.3).sin();
+        self.painter.spot(
+            x,
+            y,
+            r * 3.2,
+            r * 3.0,
+            Color::new(1.0, 0.62, 0.2, 0.42 * warm),
+        );
+        self.painter
+            .disc(x, y, r, Color::new(0.86, 0.27, 0.05, 1.0));
+        // Язычки пламени: каждый колышется по-своему и не вылезает за дверцу.
+        for (i, dx) in [-0.46f32, 0.42, 0.0, -0.2, 0.22].into_iter().enumerate() {
+            let own = now * (5.0 + i as f32) + i as f32 * 1.7;
+            let tall = r * (0.66 + 0.12 * own.sin());
+            let (fx, fy) = (
+                x + r * dx + 3.0 * (own * 0.7).sin(),
+                y + r * 0.72 - tall * 0.72,
+            );
+            let glow = Color::new(1.0, 0.66 + 0.06 * i as f32, 0.16 + 0.08 * i as f32, 0.95);
+            self.painter.spot(fx, fy, r * 0.42, tall, glow);
         }
     }
 

@@ -1,7 +1,9 @@
 //! Проверки ядра: пробежки по игре с оболочкой, которая отвечает сразу.
 
 use super::*;
+use crate::arcade;
 use crate::day::{self, Day, Keep};
+use contract::{rng::Xorshift32, Rng};
 
 /// Оболочка для проверок: выполняет команды сразу и помнит, что просили.
 struct Shell {
@@ -143,6 +145,13 @@ impl Shell {
     /// Проходит задание открытого дома. С `misses` ребёнок в каждом раунде сначала
     /// столько раз нажимает не туда.
     fn solve(&mut self, misses: u32) {
+        if self.game.task().is_none() {
+            // У Дракончика задание это полёт: туда и обратно.
+            self.tap(town::TICKET);
+            assert!(self.game.arcade().expect("нет аркады").task);
+            self.play_arcade(misses);
+            return;
+        }
         let mut left = misses;
         let mut round = 0;
         for _ in 0..4000 {
@@ -175,6 +184,35 @@ impl Shell {
             }
         }
         panic!("задание не кончается");
+    }
+
+    /// Проходит открытую аркаду и уходит с похвалы. `style`: 0 ребёнок нажимает, что
+    /// просят; 1 не нажимает ничего; дальше нажимает что попало и всё чаще ошибается.
+    fn play_arcade(&mut self, style: u32) {
+        let mut rng = Xorshift32::new(style + 5);
+        for i in 0..60 * 60 * 10 {
+            let a = self.game.arcade().expect("нет аркады");
+            if a.praise().is_some() {
+                break;
+            }
+            let wanted = a.wanted();
+            let mut wrong = a.targets();
+            wrong.retain(|t| t.id != arcade::BACK && Some(t.id) != wanted);
+            if style != 1 && i % 25 == 0 {
+                let miss = !wrong.is_empty() && rng.below(6) < style;
+                let id = match miss {
+                    true => Some(wrong[rng.below(wrong.len() as u32) as usize].id),
+                    false => wanted,
+                };
+                if let Some(id) = id {
+                    self.tap(id);
+                }
+            }
+            self.steps(1);
+        }
+        self.steps(arcade::PRAISE_AT_LEAST);
+        self.tap(arcade::LEAVE);
+        assert!(!matches!(self.game.scene(), Scene::Arcade(_)));
     }
 
     /// Проживает один день: письма, гулянье, ворчание, долгая тишина в каждом месте.
@@ -228,9 +266,16 @@ impl Shell {
                 self.tap(id);
                 self.steps(3 * HINT);
             }
-            self.solve(step as u32 % 4);
         }
+        self.solve(step as u32 % 4);
         self.steps(3 * HINT);
+        assert!(self.game.ticket(), "{r:?} не зовёт играть");
+        if !step.is_multiple_of(3) {
+            self.tap(town::TICKET);
+            self.play_arcade(self.log.len() as u32 % 6);
+            assert_eq!(self.game.scene(), Scene::Square);
+            return;
+        }
         self.tap(town::DOOR);
         assert_eq!(self.game.scene(), Scene::Square);
     }
@@ -549,7 +594,6 @@ fn every_hero_grumbles_after_three_taps_in_turn() {
 
 /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
 const NO_PLACE_YET: &[&str] = &[
-    "golub-komu-drakonchik",
     "golub-albom",
     "golub-knopka",
     "golub-idi-v-ugut",
@@ -557,55 +601,22 @@ const NO_PLACE_YET: &[&str] = &[
     "golub-zanyat-ona",
     "golub-okoshko",
     "golub-poka",
-    "enot-poigraem",
-    "enot-sad-start",
-    "enot-sad-tsvetyot",
-    "enot-sad-vesyolyy",
-    "enot-sad-podskazka",
-    "enot-sad-pomoshch",
-    "enot-sad-konets",
     "enot-shalost",
     "enot-ne-hochetsya",
     "enot-ne-budu",
     "enot-oy",
-    "belka-poigraem",
-    "belka-oreh-start",
-    "belka-schet",
-    "belka-oreh-podskazka",
-    "belka-oreh-pomoshch",
-    "belka-oreh-konets",
     "belka-shalost",
     "belka-ne-hochetsya",
     "belka-ne-budu",
     "belka-oy",
-    "yozh-poigraem",
-    "yozh-karusel-start",
-    "yozh-karusel-bystree",
-    "yozh-karusel-pomoshch",
-    "yozh-karusel-konets",
     "yozh-shalost",
     "yozh-ne-hochetsya",
     "yozh-ne-budu",
     "yozh-oy",
-    "kot-poigraem",
-    "kot-pirozhki-start",
-    "kot-pirozhki-rano",
-    "kot-pirozhki-podskazka",
-    "kot-pirozhki-pomoshch",
-    "kot-pirozhki-konets",
     "kot-shalost",
     "kot-ne-hochetsya",
     "kot-ne-budu",
     "kot-oy",
-    "drakonchik-pismo",
-    "drakonchik-prosba",
-    "drakonchik-spasibo",
-    "drakonchik-poigraem",
-    "drakonchik-shar-start",
-    "drakonchik-schet",
-    "drakonchik-shar-podskazka",
-    "drakonchik-shar-pomoshch",
-    "drakonchik-shar-konets",
     "drakonchik-shalost",
     "drakonchik-ne-hochetsya",
     "drakonchik-ne-budu",
@@ -968,7 +979,6 @@ fn cart_keeps_its_direction_on_a_vertical_road() {
 
 #[test]
 fn long_random_play_keeps_the_state_legal() {
-    use contract::{rng::Xorshift32, Rng};
     let mut rng = Xorshift32::new(20261226);
     let mut s = Shell::on_square();
     for i in 0..20_000 {
@@ -1004,10 +1014,25 @@ fn long_random_play_keeps_the_state_legal() {
     }
 }
 
-/// Утро первого обычного дня: три конверта на площади.
-fn letters_day() -> Shell {
+/// Кому днём бывают письма.
+const BY_DAY: [Resident; 5] = [
+    Resident::Enot,
+    Resident::Belka,
+    Resident::Yozh,
+    Resident::Kot,
+    Resident::Drakonchik,
+];
+
+/// Утро обычного дня: на площади три конверта, первый этому жителю.
+fn letters_day(to: Resident) -> Shell {
     let mut kept = free_play();
-    kept.life.day = Day::default();
+    let others = BY_DAY.into_iter().filter(|r| *r != to).take(2);
+    kept.life.day = Day {
+        phase: Phase::Choosing,
+        letters: [to].into_iter().chain(others).collect(),
+        date: Some(100),
+        ..Day::default()
+    };
     let mut s = Shell::new(Some(kept));
     s.send(Input::Today(100));
     s.tap(town::PLAY);
@@ -1027,8 +1052,11 @@ fn bring_letter(s: &mut Shell) -> Resident {
 
 #[test]
 fn letter_goes_from_the_square_to_the_stamp() {
-    let mut s = letters_day();
-    let to = s.game.life().day.letters[0];
+    BY_DAY.into_iter().for_each(letter_goes_to);
+}
+
+fn letter_goes_to(to: Resident) {
+    let mut s = letters_day(to);
     let who = to.code();
     s.tap(town::letter_target(to));
     assert_eq!(s.lines(), [format!("golub-komu-{who}")]);
@@ -1044,7 +1072,9 @@ fn letter_goes_from_the_square_to_the_stamp() {
     s.log.clear();
     s.solve(0);
     let lines = s.lines();
-    assert_eq!(lines.last(), Some(&"golub-marka-1"));
+    let invites = format!("{who}-poigraem");
+    assert_eq!(lines[lines.len() - 2..], ["golub-marka-1", &invites]);
+    assert!(s.log.contains(&Command::React(Actor::Ticket)));
     assert!(s.log.contains(&Command::React(Actor::Stamp(to))));
     assert!(s.log.contains(&Command::Music(Some(content::MUSIC_REWARD))));
     s.log.clear();
@@ -1065,13 +1095,13 @@ fn letter_goes_from_the_square_to_the_stamp() {
 #[test]
 fn stranger_does_not_take_the_letter_and_the_road_goes_on() {
     for other in Resident::ALL.into_iter().filter(|r| r.at_home_by_day()) {
-        let mut s = letters_day();
-        let to = s.game.life().day.letters[0];
+        let to = match other {
+            Resident::Kot => Resident::Drakonchik,
+            _ => Resident::Kot,
+        };
+        let mut s = letters_day(to);
         s.tap(town::letter_target(to));
         s.log.clear();
-        if other == to {
-            continue;
-        }
         s.house(other);
         s.arrive();
         assert_eq!(s.game.scene(), Scene::Square);
@@ -1086,13 +1116,20 @@ fn stranger_does_not_take_the_letter_and_the_road_goes_on() {
 /// Игру закрывают после любой записи: марка всё равно одна, день идёт дальше.
 #[test]
 fn stamp_is_given_exactly_once_wherever_the_game_is_killed() {
-    let mut s = letters_day();
+    for to in [Resident::Kot, Resident::Drakonchik] {
+        stamp_is_given_once(to);
+    }
+}
+
+fn stamp_is_given_once(to: Resident) {
+    let mut s = letters_day(to);
     s.saved.clear();
-    let to = bring_letter(&mut s);
+    bring_letter(&mut s);
     s.solve(1);
     s.tap(town::DOOR);
     let places = std::mem::take(&mut s.saved);
-    assert!(places.len() >= 6, "{}", places.len());
+    let rounds = if to == Resident::Kot { 2 } else { 0 };
+    assert_eq!(places.len(), 4 + rounds, "{to:?}");
     for (n, kept) in places.into_iter().enumerate() {
         let mut again = Shell::new(Some(kept));
         again.send(Input::Today(100));
@@ -1117,8 +1154,14 @@ fn stamp_is_given_exactly_once_wherever_the_game_is_killed() {
 
 #[test]
 fn reward_cut_short_is_shown_on_the_square_at_the_next_launch() {
-    let mut s = letters_day();
-    let to = bring_letter(&mut s);
+    for to in [Resident::Kot, Resident::Drakonchik] {
+        reward_is_shown_next_time(to);
+    }
+}
+
+fn reward_is_shown_next_time(to: Resident) {
+    let mut s = letters_day(to);
+    bring_letter(&mut s);
     s.solve(0);
     let kept = s.saved.last().cloned().unwrap();
     assert!(kept.life.day.reward.is_some());
@@ -1136,7 +1179,7 @@ fn reward_cut_short_is_shown_on_the_square_at_the_next_launch() {
 
 #[test]
 fn interrupted_task_starts_again_from_the_same_round() {
-    let mut s = letters_day();
+    let mut s = letters_day(Resident::Kot);
     let to = bring_letter(&mut s);
     while s.task().round() < 1 {
         match s.task().hint() {
@@ -1156,7 +1199,7 @@ fn interrupted_task_starts_again_from_the_same_round() {
 
 #[test]
 fn leaving_before_the_end_keeps_the_letter_and_counts_nothing() {
-    let mut s = letters_day();
+    let mut s = letters_day(Resident::Kot);
     let to = bring_letter(&mut s);
     s.steps(10);
     s.tap(town::DOOR);
@@ -1168,10 +1211,10 @@ fn leaving_before_the_end_keeps_the_letter_and_counts_nothing() {
 #[test]
 fn house_that_did_not_open_changes_nothing_in_the_day() {
     // С письмом, при выборе письма, в свободной игре и при возврате в прерванное задание.
-    let mut on_road = letters_day();
+    let mut on_road = letters_day(Resident::Kot);
     let to = on_road.game.life().day.letters[0];
     on_road.tap(town::letter_target(to));
-    for mut s in [on_road, letters_day(), Shell::on_square()] {
+    for mut s in [on_road, letters_day(Resident::Kot), Shell::on_square()] {
         let before = s.game.life().day.clone();
         s.fail_scene = Some(Scene::House(to));
         s.house(to);
@@ -1195,7 +1238,7 @@ fn house_that_did_not_open_changes_nothing_in_the_day() {
 #[test]
 fn new_date_closes_the_day_everywhere() {
     // На площади день закрывает ближайшее нажатие.
-    let mut s = letters_day();
+    let mut s = letters_day(Resident::Kot);
     let to = s.game.life().day.letters[0];
     s.tap(town::letter_target(to));
     s.send(Input::Today(101));
@@ -1250,7 +1293,7 @@ fn hand_shows_the_way_at_once_only_on_the_first_day() {
     s.tap(town::letter_target(to));
     assert_eq!(s.game.hint(), Some(town::house_target(to)));
 
-    let mut s = letters_day();
+    let mut s = letters_day(Resident::Kot);
     let to = s.game.life().day.letters[0];
     assert_eq!(s.game.hint(), None);
     s.steps(HINT);
@@ -1269,4 +1312,158 @@ fn carried_thing_reaches_the_task() {
     s.send(Input::Action(Action::Transfer { from, to }));
     let Task::Pie(pie) = s.task() else { panic!() };
     assert!(contract::Game::view(pie).guests[0].served);
+}
+
+/// Дом, где задание только что пройдено, и хозяин зовёт играть.
+fn invited(r: Resident) -> Shell {
+    let mut s = Shell::on_square();
+    s.visit(r);
+    s.solve(0);
+    assert!(s.game.ticket());
+    s.log.clear();
+    s
+}
+
+#[test]
+fn arcade_for_fun_counts_nothing_and_leads_to_the_square() {
+    for r in BY_DAY {
+        let mut s = invited(r);
+        let before = s.game.life().clone();
+        assert_eq!(before.day.games, 1);
+        s.tap(town::TICKET);
+        assert_eq!(s.game.scene(), Scene::Arcade(r));
+        assert!(!s.game.arcade().unwrap().task);
+        s.play_arcade(0);
+        assert_eq!(s.game.scene(), Scene::Square);
+        assert_eq!(s.game.life().keep, before.keep, "{r:?}");
+        assert_eq!(s.game.life().day.games, 1);
+        // Музыка: вступление, слои, конец.
+        let at = |c: &Command| s.log.iter().position(|x| x == c).expect("нет музыки");
+        let begin = at(&Command::ArcadeMusic(r));
+        assert!(begin < at(&Command::Layers(2)) && at(&Command::Layers(2)) < at(&Command::Finale));
+        let lines = s.lines();
+        let konets = format!("{}-konets", arcade::lines_of(r));
+        assert!(lines.iter().any(|l| l.starts_with(&konets)), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.ends_with("-spasibo-1")));
+    }
+}
+
+#[test]
+fn hand_offers_the_arcade_once_and_then_shows_the_door() {
+    let mut s = invited(Resident::Belka);
+    assert_eq!(s.game.hint(), None);
+    s.steps(HINT);
+    assert_eq!(s.game.hint(), Some(town::TICKET));
+    assert_eq!(s.lines(), ["belka-poigraem"]);
+    s.steps(2 * HINT);
+    assert_eq!(s.game.hint(), Some(town::DOOR));
+    assert_eq!(s.lines().len(), 1);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.scene(), Scene::Square);
+    // У Дракончика картинка и есть задание: рука всё время показывает на неё.
+    s.visit(Resident::Drakonchik);
+    s.steps(4 * HINT);
+    assert_eq!(s.game.hint(), Some(town::TICKET));
+}
+
+#[test]
+fn flight_left_half_way_comes_back_to_the_room_and_begins_anew() {
+    let to = Resident::Drakonchik;
+    let mut s = letters_day(to);
+    bring_letter(&mut s);
+    let started = s.game.life().clone();
+    s.tap(town::TICKET);
+    s.steps(600);
+    s.log.clear();
+    s.tap(arcade::BACK);
+    assert_eq!(s.game.scene(), Scene::House(to));
+    assert_eq!(s.lines(), ["drakonchik-prosba-2"], "здороваться незачем");
+    assert!(s.game.ticket());
+    assert_eq!(*s.game.life(), started);
+    // Закрыли посреди полёта: снова комната с письмом, и полёт тот же.
+    s.tap(town::TICKET);
+    s.steps(600);
+    let mut again = Shell::new(s.saved.last().cloned());
+    again.send(Input::Today(100));
+    again.tap(town::PLAY);
+    assert_eq!(again.game.scene(), Scene::House(to));
+    assert_eq!(again.game.life().day.task, started.day.task);
+    again.solve(0);
+    assert_eq!(again.game.life().keep.stamps[to.index()], 1);
+    s.tap(arcade::BACK);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.life().day.phase, Phase::Road(to));
+    assert_eq!(s.game.life().day.games, 0);
+}
+
+#[test]
+fn arcade_that_did_not_open_leads_to_the_square_and_keeps_the_reward() {
+    let to = Resident::Kot;
+    let mut s = letters_day(to);
+    bring_letter(&mut s);
+    s.solve(0);
+    s.fail_scene = Some(Scene::Arcade(to));
+    s.log.clear();
+    s.tap(town::TICKET);
+    assert_eq!(s.game.scene(), Scene::Square);
+    assert_eq!(s.lines(), ["golub-podarok-1", "golub-eshchyo-1"]);
+    assert_eq!(s.game.life().keep.stamps[to.index()], 1);
+}
+
+#[test]
+fn last_count_is_finished_before_the_last_words() {
+    let mut s = invited(Resident::Belka);
+    s.tap(town::TICKET);
+    s.talking = true;
+    s.log.clear();
+    while s.game.arcade().is_some_and(|a| a.praise().is_none()) {
+        if let Some(id) = s.game.arcade().and_then(Arcade::wanted) {
+            s.tap(id);
+        }
+        s.steps(1);
+        if !s.lines().ends_with(&["belka-schet-5"]) && s.speaking.is_some() {
+            s.hush();
+        }
+    }
+    assert_eq!(s.lines().last(), Some(&"belka-schet-5"));
+    s.hush();
+    assert_eq!(s.lines().last(), Some(&"belka-oreh-konets"));
+    // Похвала кончается сама, но хозяин договаривает.
+    s.steps(2 * arcade::PRAISE_AT_MOST);
+    assert_eq!(s.game.scene(), Scene::Arcade(Resident::Belka));
+    s.hush();
+    s.steps(1);
+    assert_eq!(s.game.scene(), Scene::Square);
+}
+
+#[test]
+fn last_bush_is_praised_with_the_whole_garden() {
+    let mut s = invited(Resident::Enot);
+    s.tap(town::TICKET);
+    s.log.clear();
+    s.play_arcade(0);
+    let lines = s.lines();
+    assert_eq!(lines[0], "enot-sad-start");
+    let one = lines.iter().filter(|l| l.contains("-tsvetyot-")).count();
+    let bushes = s
+        .sounds()
+        .iter()
+        .filter(|c| c.starts_with("kolokol-"))
+        .count();
+    assert_eq!(one + 1, bushes, "{lines:?}");
+    assert!(lines.contains(&"enot-sad-konets"));
+}
+
+#[test]
+fn arcade_stands_still_while_the_game_is_paused() {
+    let mut s = invited(Resident::Yozh);
+    s.tap(town::TICKET);
+    s.steps(100);
+    let before = s.game.arcade().unwrap().seconds();
+    s.send(Input::Pause);
+    s.steps(100);
+    assert!(s.game.targets().is_empty());
+    s.send(Input::Resume);
+    assert_eq!(s.game.arcade().unwrap().seconds(), before);
+    assert_eq!(s.game.scene(), Scene::Arcade(Resident::Yozh));
 }

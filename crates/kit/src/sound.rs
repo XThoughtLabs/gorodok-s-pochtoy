@@ -262,6 +262,30 @@ impl Sounds {
         }
     }
 
+    /// Громкость музыки сейчас: под речь она тише.
+    pub fn music_volume(&self) -> f32 {
+        MUSIC_VOLUME * self.duck.0
+    }
+
+    /// Включает часть мелодии, которую по слоям ведёт сама сцена. На паузе молчит.
+    pub fn start_part(&self, code: &str, looped: bool, volume: f32) {
+        if let (false, Some(l)) = (self.silent, self.map.get(code)) {
+            audio::play_sound(&l.sound, params(looped, volume));
+        }
+    }
+
+    pub fn part_volume(&self, code: &str, volume: f32) {
+        if let Some(l) = self.map.get(code) {
+            audio::set_sound_volume(&l.sound, volume);
+        }
+    }
+
+    pub fn stop_part(&self, code: &str) {
+        if let Some(l) = self.map.get(code) {
+            audio::stop_sound(&l.sound);
+        }
+    }
+
     /// Какая музыка ещё слышна.
     pub fn music(&self) -> Option<&str> {
         self.music.playing.as_ref().map(|(c, _)| c.as_str())
@@ -271,7 +295,7 @@ impl Sounds {
     pub fn tick(&mut self, seconds: f32) {
         self.now += seconds as f64;
         let ducked = self.duck.tick(self.voice.is_some(), seconds);
-        let volume = MUSIC_VOLUME * self.duck.0;
+        let volume = self.music_volume();
         if let Some(i) = &mut self.intro {
             let level = i.tick(seconds / FADE_OUT).or(ducked.then_some(i.level));
             if let (Some(level), Some(l)) = (level, self.map.get(&i.code)) {
