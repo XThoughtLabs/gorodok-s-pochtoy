@@ -3,7 +3,7 @@
 //! Здесь только ход времени и дорога жителя по площади. Кто проказничает, решает
 //! [`crate::day`], слова, звуки и запись снимка ведёт [`crate::game`].
 
-use crate::content::Resident;
+use crate::content::{self, Resident};
 use crate::town::{self, Point};
 use contract::STEPS_PER_SECOND;
 
@@ -124,6 +124,32 @@ impl Prank {
     /// Проказа ещё не исправлена.
     pub fn mess(&self) -> bool {
         !matches!(self.state, State::Comes | State::Fixes | State::GoesHome)
+    }
+
+    /// Звук самой проказы, если на этом шаге он начинается.
+    pub fn deed(&self) -> Option<content::Turn> {
+        // Секунды с начала проказы те же, что и в рисунке.
+        let (sounds, at): (content::Turn, &[f32]) = match self.who {
+            Resident::Enot => (content::WATERING, &[0.2]),
+            Resident::Belka => (content::SCURRY, &[0.1]),
+            Resident::Yozh => (content::KEY, &[0.2, 1.4]),
+            Resident::Kot => (content::YUM, &[0.8, 1.5, 2.2, 2.9]),
+            Resident::Drakonchik => (content::PUFF, &[0.9]),
+            Resident::Lenivets => (content::PILLOW, &[1.2, 1.6]),
+        };
+        let step = |s: &f32| (s * STEPS_PER_SECOND as f32) as u32;
+        (self.state == State::Plays && at.iter().any(|s| step(s) == self.age)).then_some(sounds)
+    }
+
+    /// Шаги, пока житель идёт.
+    pub fn footsteps(&self) -> Option<&'static str> {
+        let code = match self.state {
+            State::Comes | State::Returns | State::GoesHome => content::STEPS,
+            State::ToCorner => content::TRUDGE,
+            _ => return None,
+        };
+        let walking = !self.away && self.lasts().is_some_and(|n| self.age < n);
+        walking.then_some(code)
     }
 
     pub fn go(&mut self, state: State) {
@@ -253,6 +279,32 @@ mod tests {
                     assert!(seconds < 9.0, "{who:?} {state:?}: {seconds} с");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_prank_is_heard_and_so_are_the_steps() {
+        for who in Resident::ALL {
+            let mut p = Prank::new(who, town::START);
+            for (state, steps) in [
+                (State::Comes, content::STEPS),
+                (State::ToCorner, content::TRUDGE),
+            ] {
+                p.go(state);
+                assert_eq!(p.footsteps(), Some(steps));
+                while !p.step() {}
+                assert_eq!(p.footsteps(), None, "{who:?} {state:?}: уже пришёл");
+            }
+            p.go(State::Plays);
+            let mut deeds = 0;
+            while !p.step() {
+                deeds += p.deed().is_some() as u32;
+                assert_eq!(p.footsteps(), None);
+            }
+            assert!(deeds > 0, "{who:?} шалит молча");
+            p.go(State::GoesHome);
+            p.leave();
+            assert_eq!(p.footsteps(), None, "ребёнок ушёл с площади");
         }
     }
 

@@ -65,7 +65,10 @@ impl Game {
             return;
         }
         let over = p.step();
-        let state = p.state();
+        let (state, deed) = (p.state(), p.deed());
+        if let Some(sounds) = deed {
+            self.sound(sounds, out);
+        }
         let said = !self.speech.mandatory();
         let next = match state {
             State::Comes if over => State::Plays,
@@ -100,7 +103,7 @@ impl Game {
         }
         self.life.prank_begins();
         self.prank = Some(Prank::new(who, self.cart.at));
-        self.sound(content::SCURRY, out);
+        self.sound(content::SURPRISE, out);
         self.save(out);
     }
 
@@ -109,12 +112,12 @@ impl Game {
         p.go(state);
         match state {
             State::Waits => self.sound(content::CORNER_CALLS, out),
-            State::ToCorner => self.sound(content::TRUDGE, out),
             State::InCorner => {
                 self.sound(content::STOOL, out);
                 out.push(Command::Music(Some(content::MUSIC_CORNER)));
             }
             State::Promises => out.push(Scene::Square.music()),
+            State::Returns => self.sound(content::JUMPED_OFF, out),
             State::Fixes => self.sound(content::FIXED, out),
             _ => {}
         }

@@ -465,13 +465,41 @@ fn each_day_house_opens_after_the_cart_arrives_and_the_door_leads_back() {
             s.saved.last().and_then(at_home),
             day::has_game(r).then_some(r)
         );
-        assert_eq!(s.sounds(), [r.note()]);
+        let opened = content::DOOR_OPENED;
+        assert_eq!(s.sounds(), [r.note(), content::CART_STOPPED[0], opened[0]]);
         s.tap(town::HOST);
         assert!(s.log.contains(&Command::React(Actor::Resident(r))));
+        s.log.clear();
         s.tap(town::DOOR);
+        assert_eq!(s.sounds(), [opened[1], content::DOOR_CLOSED[0]]);
         assert_eq!(s.game.scene(), Scene::Square);
         assert_eq!(s.game.cart().at, town::house_stop(r));
         assert_eq!(s.saved.last().and_then(at_home), None);
+    }
+}
+
+/// Колёса слышно, пока тележка едет, шаги, пока житель идёт, а фон меняется с местом.
+#[test]
+fn wheels_steps_and_the_air_follow_what_is_on_the_screen() {
+    let mut s = Shell::on_square();
+    assert_eq!(s.game.air(), Some(content::AIR_SQUARE));
+    assert!(s.game.loops().is_empty());
+    s.house(Resident::Enot);
+    assert_eq!(s.game.loops(), [content::WHEELS]);
+    s.arrive();
+    assert_eq!(s.game.air(), Some(content::AIR_GARDEN));
+    assert!(s.game.loops().is_empty());
+
+    let used = |evening| {
+        let houses = Resident::ALL.map(Scene::House);
+        let arcades = Resident::ALL.map(Scene::Arcade);
+        let rest = [Scene::Title, Scene::Square, Scene::Evening, Scene::Album];
+        let all = houses.into_iter().chain(arcades).chain(rest);
+        all.filter_map(move |s| s.air(evening)).collect::<Vec<_>>()
+    };
+    let used = [used(false), used(true)].concat();
+    for air in content::AIRS {
+        assert!(used.contains(&air), "{air} нигде не слышно");
     }
 }
 
@@ -751,7 +779,7 @@ fn tap_on_the_cart_is_a_tap_on_the_pigeon() {
     }
     assert!(s.moving.is_none(), "тележка стоит");
     assert_eq!(s.lines(), ["golub-vorchit-1"]);
-    assert_eq!(s.sounds(), [content::PIGEON_NOTE; 2]);
+    assert_eq!(s.sounds(), content::PIGEON[..2]);
 }
 
 #[test]

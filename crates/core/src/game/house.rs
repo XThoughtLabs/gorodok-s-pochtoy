@@ -133,7 +133,7 @@ impl Game {
             town::DOOR if self.leaving => self.leave_house(out),
             town::DOOR => {
                 out.push(Command::React(Actor::Resident(r)));
-                out.push(Command::Sound(content::DOOR));
+                self.sound(content::DOOR_OPENED, out);
                 self.leaving = true;
                 // Просьба, которая ещё ждёт, уезжающему уже не нужна.
                 out.extend(self.speech.clear().map(Command::Cancel));
@@ -143,10 +143,7 @@ impl Game {
                 self.pokes = before;
                 self.poke(Speaker::Resident(r), r.note(), None, out);
             }
-            town::TICKET => {
-                self.sound(content::TAKEN, out);
-                self.open(Scene::Arcade(r), out);
-            }
+            town::TICKET => self.open(Scene::Arcade(r), out),
             _ => self.play(Action::Target(id), out),
         }
     }
@@ -257,6 +254,7 @@ impl Game {
             out.push(Command::React(Actor::Thing(bush)));
         } else {
             self.sound(content::MISS, out);
+            self.sound(content::ROLLS_BACK, out);
         }
         if e.code == tasks::HINT {
             self.pointing = true;
@@ -292,6 +290,7 @@ impl Game {
             self.then(&format!("{}-spasibo", r.code()));
         }
         if self.done.is_some_and(|d| d.letter) {
+            self.sound(content::DELIVERED, out);
             out.push(Command::Music(Some(content::MUSIC_REWARD)));
             self.then_show("golub-marka", Cue::Stamp(r));
         }

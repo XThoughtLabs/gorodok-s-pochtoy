@@ -49,6 +49,25 @@ pub enum Scene {
 }
 
 impl Scene {
+    /// Тихий фон этой сцены. На заставке `evening` значит, что городок уже спит.
+    pub fn air(self, evening: bool) -> Option<&'static str> {
+        match self {
+            Scene::Title => evening.then_some(content::AIR_EVENING),
+            Scene::Square if !evening => Some(content::AIR_SQUARE),
+            Scene::House(Resident::Lenivets) | Scene::Square | Scene::Evening => {
+                Some(content::AIR_EVENING)
+            }
+            Scene::House(Resident::Enot) | Scene::Arcade(Resident::Enot) => {
+                Some(content::AIR_GARDEN)
+            }
+            Scene::House(Resident::Belka) => Some(content::AIR_PANTRY),
+            Scene::House(Resident::Yozh) => Some(content::AIR_WORKSHOP),
+            Scene::House(Resident::Kot) | Scene::Arcade(Resident::Kot) => Some(content::AIR_BAKERY),
+            Scene::Arcade(Resident::Drakonchik) => Some(content::AIR_FLIGHT),
+            Scene::House(Resident::Drakonchik) | Scene::Arcade(_) | Scene::Album => None,
+        }
+    }
+
     fn music(self) -> Command {
         match self {
             Scene::Title => Command::Music(Some(content::MUSIC_TITLE)),
@@ -442,6 +461,26 @@ impl Game {
         }
     }
 
+    /// Тихий фон места. Пока сцена меняется, его нет.
+    pub fn air(&self) -> Option<&'static str> {
+        let evening = match self.scene {
+            Scene::Title => self.asleep(),
+            _ => self.life.day.phase == Phase::Evening,
+        };
+        let here = self.opening.is_none().then_some(self.scene)?;
+        here.air(evening)
+    }
+
+    /// Звуки, которые идут по кругу, пока кто-то движется: колёса и шаги.
+    pub fn loops(&self) -> Vec<&'static str> {
+        let on_square = !self.paused && self.opening.is_none() && self.scene == Scene::Square;
+        let walks = on_square && !matches!(self.life.day.phase, Phase::Road(_));
+        let wheels = self.moving.is_some().then_some(content::WHEELS);
+        let steps = self.prank.as_ref().filter(|_| walks);
+        let steps = steps.and_then(Prank::footsteps);
+        wheels.into_iter().chain(steps).collect()
+    }
+
     /// Снимок состояния. Движение не хранится: тележка уже стоит у цели.
     pub fn snapshot(&self) -> Snapshot {
         let cart = self.moving.as_ref().map_or(self.cart, |m| m.goal);
@@ -467,7 +506,8 @@ impl Game {
                 if self.accepts(town::GROUND) {
                     self.awake();
                     if self.on_pigeon(p) {
-                        self.poke(Speaker::Pigeon, content::PIGEON_NOTE, None, &mut out);
+                        let coo = self.next_sound(content::PIGEON);
+                        self.poke(Speaker::Pigeon, coo, None, &mut out);
                     } else if !self.day_is_over(&mut out) {
                         self.pokes = None;
                         self.drive(town::standable(p), None, &mut out);
@@ -809,6 +849,14 @@ impl Game {
         }
         self.prank_waits(out);
         out.extend(self.speech.clear().map(Command::Cancel));
+        match (self.scene, scene) {
+            (Scene::House(_), Scene::Arcade(_)) | (Scene::Arcade(_), _) => {
+                self.sound(content::PASSAGE, out)
+            }
+            (Scene::House(_), _) => self.sound(content::DOOR_CLOSED, out),
+            (Scene::Square, Scene::House(_)) => self.sound(content::DOOR_OPENED, out),
+            _ => {}
+        }
         self.entering = None;
         self.leaving = false;
         self.wrapped = None;
@@ -880,6 +928,7 @@ impl Game {
         if self.moving.as_ref().is_some_and(|m| m.op == op) {
             if let Some(m) = self.moving.take() {
                 self.cart = m.goal;
+                self.sound(content::CART_STOPPED, out);
                 self.arrived(m.house, out);
             }
         }

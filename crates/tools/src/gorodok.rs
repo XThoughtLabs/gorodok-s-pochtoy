@@ -392,33 +392,36 @@ fn sounds(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String>
     let arcades = ARKADY
         .iter()
         .flat_map(|a| CHASTI_MUZYKI.map(|part| format!("muz-{}-{part}", a.kod)));
+    // Папка у художника звука, папка в игре и имя. Картинки фонов в игре уже заняли `fony`.
+    let airs = gorodok_core::content::AIRS.map(|f| ("fony", "zvuki", f.to_string()));
     let names = MUSIC
         .iter()
         .map(|m| m.to_string())
         .chain(arcades)
-        .map(|m| format!("muzyka/{m}"))
-        .chain(short.iter().map(|z| format!("zvuki/{z}")));
+        .map(|m| ("muzyka", "muzyka", m))
+        .chain(short.iter().map(|z| ("zvuki", "zvuki", z.to_string())))
+        .chain(airs);
     for folder in ["zvuki", "muzyka"] {
         make_dir(&out.join(folder))?;
     }
     let mut count = 0;
-    for name in names {
-        let rel = format!("{name}.ogg");
+    for (theirs, ours, code) in names {
+        let source = format!("{theirs}/{code}.ogg");
+        let rel = format!("{ours}/{code}.ogg");
         let from = approved
-            .get(&rel)
-            .ok_or_else(|| format!("{rel}: звука нет в списке утверждённых"))?;
+            .get(&source)
+            .ok_or_else(|| format!("{source}: звука нет в списке утверждённых"))?;
         if !from.is_empty() {
             let origin = origin(&sources, from).map_err(|e| format!("{rel}: {e}"))?;
             borrowed += &format!("| `assets/{rel}` | {origin} |\n");
         }
-        let bytes = std::fs::read(src.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
+        let bytes = std::fs::read(src.join(&source)).map_err(|e| format!("{source}: {e}"))?;
         let info = kit::ogg::check(&bytes).map_err(|e| format!("{rel}: {e}"))?;
         if info.rate != SOUND_RATE {
             return Err(format!("{rel}: частота {}", info.rate));
         }
         std::fs::write(out.join(&rel), &bytes).map_err(|e| format!("{rel}: {e}"))?;
-        let code = name.rsplit('/').next().unwrap_or(&name);
-        manifest.sounds.insert(code.to_string(), rel);
+        manifest.sounds.insert(code, rel);
         count += 1;
     }
     let licence = out.join("../licenses/zvuki.md");

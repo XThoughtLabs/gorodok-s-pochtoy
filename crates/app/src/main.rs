@@ -404,7 +404,7 @@ impl Shell {
         self.room = None;
         self.title = None;
         self.sounds.remove(content::MUSIC_INTRO);
-        let (keep, result) = match scene {
+        let (mut keep, result) = match scene {
             Scene::Title => (
                 [content::MUSIC_TITLE, content::MUSIC_LULLABY]
                     .map(str::to_string)
@@ -417,11 +417,15 @@ impl Shell {
             ),
             Scene::Square => {
                 self.stage.clear(None);
-                let mut music = vec![content::MUSIC_SQUARE.to_string()];
+                let mut music = vec![
+                    content::MUSIC_SQUARE.to_string(),
+                    content::AIR_SQUARE.to_string(),
+                ];
                 let day = &self.game.life().day;
                 let next = day.reward.map_or(day.phase, |r| r.next);
                 if next == Phase::Evening {
                     music.push(content::MUSIC_EVENING.to_string());
+                    music.push(content::AIR_EVENING.to_string());
                 }
                 if self.load_prank().await {
                     music.push(content::MUSIC_CORNER.to_string());
@@ -451,6 +455,9 @@ impl Shell {
                 self.stage.load_arcade(r).await.map(|()| None),
             ),
         };
+        // Фон площади уже назван выше: вечер наступает и при открытом занавесе.
+        let asleep = scene == Scene::Title && self.game.asleep();
+        keep.extend(scene.air(asleep).map(str::to_string));
         for code in all_music() {
             // Музыка площади остаётся в памяти: на площадь возвращаются чаще всего.
             if !keep.contains(&code) && code != content::MUSIC_SQUARE {
@@ -539,7 +546,13 @@ impl Shell {
                 self.pressed = None;
                 self.tell(Input::Action(Action::Transfer { from, to }));
             }
-            Outcome::Cancelled(_) => self.pressed = None,
+            Outcome::Cancelled(_) => {
+                if self.drag().is_some() {
+                    // Предмет отпустили мимо всего: он катится на своё место.
+                    self.sounds.play(content::ROLLS_BACK[0], 0.9);
+                }
+                self.pressed = None;
+            }
         }
     }
 
@@ -834,6 +847,7 @@ fn all_music() -> Vec<String> {
         content::MUSIC_REWARD,
     ];
     all.extend(content::Resident::ALL.map(content::Resident::music));
+    all.extend(content::AIRS);
     let mut all: Vec<String> = all.into_iter().map(str::to_string).collect();
     all.extend(content::Resident::ALL.into_iter().flat_map(band::codes));
     all
@@ -986,10 +1000,10 @@ async fn main() {
     let today = Some(dates::today());
     let night = snapshot.as_ref().is_some_and(|s| s.life.asleep(today));
     let mut tunes = vec![content::MUSIC_TITLE];
-    tunes.push(match night {
-        true => content::MUSIC_LULLABY,
-        false => content::MUSIC_INTRO,
-    });
+    match night {
+        true => tunes.extend([content::MUSIC_LULLABY, content::AIR_EVENING]),
+        false => tunes.push(content::MUSIC_INTRO),
+    }
     for code in tunes {
         add_sound(&mut sounds, &manifest, code, &mut journal).await;
     }
@@ -1182,6 +1196,8 @@ async fn main() {
                 shell.voice_tick(frame_seconds as f32);
                 shell.curtain.tick(seconds);
             }
+            shell.sounds.keep_loops(&shell.game.loops(), 0.9);
+            shell.sounds.set_air(shell.game.air());
             shell.sounds.tick(seconds);
             shell.band.take_if(|b| !b.tick(seconds, &shell.sounds));
         }
@@ -1343,7 +1359,7 @@ mod asset_tests {
     /// таких падает, поэтому проверка обязана их не пропустить.
     #[test]
     fn real_sound_with_a_lost_page_is_refused() {
-        let file = &manifest().sounds[content::DOOR];
+        let file = &manifest().sounds[content::HINT[0]];
         let bytes = std::fs::read(root().join("assets").join(file)).unwrap();
         let starts: Vec<usize> = bytes
             .windows(4)

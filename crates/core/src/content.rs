@@ -83,19 +83,53 @@ pub const MUSIC_LULLABY: &str = "muz-kolybelnaya";
 pub const MUSIC_REWARD: &str = "muz-pismo-doshlo";
 pub const PIGEON_NOTE: &str = "nota-golub-fleyta";
 pub const YAWN: &str = "zevok-lenivca";
-/// Кнопка «играть» и дверь отвечают колоколом почты.
-pub const PLAY: &str = "kolokol-8";
-pub const DOOR: &str = "podskazka";
+/// Кнопка «играть».
+pub const PLAY: &str = "knopka-igrat";
+
+/// Идут по кругу, пока движется тележка или житель.
+pub const WHEELS: &str = "kolesa";
+pub const STEPS: &str = "shagi";
+/// Понуро идёт в угол.
+pub const TRUDGE: &str = "shagi-ponurye";
+
+/// Тихий фон места: слышно, где мы. Играет по кругу вместе с музыкой.
+pub const AIR_SQUARE: &str = "fon-ploshchad";
+pub const AIR_GARDEN: &str = "fon-sad";
+pub const AIR_PANTRY: &str = "fon-kladovaya";
+pub const AIR_WORKSHOP: &str = "fon-masterskaya";
+pub const AIR_BAKERY: &str = "fon-pekarnya";
+pub const AIR_FLIGHT: &str = "fon-shar";
+pub const AIR_EVENING: &str = "fon-vecher";
+pub const AIRS: [&str; 7] = [
+    AIR_SQUARE,
+    AIR_GARDEN,
+    AIR_PANTRY,
+    AIR_WORKSHOP,
+    AIR_BAKERY,
+    AIR_FLIGHT,
+    AIR_EVENING,
+];
 
 /// Звуки одного события: они идут по очереди, чтобы не надоедать.
 pub type Turn = &'static [&'static str];
 
+/// Нажатие на голубя: его нотка, потом воркует.
+pub const PIGEON: Turn = &[PIGEON_NOTE, "golub-1", "golub-2"];
+/// Дверь дома: вошли или собрались уезжать.
+pub const DOOR_OPENED: Turn = &["dver-otkrylas-1", "dver-otkrylas-2"];
+/// Уехали.
+pub const DOOR_CLOSED: Turn = &["dver-zakrylas-1", "dver-zakrylas-2"];
+/// Из дома в мини-игру и обратно.
+pub const PASSAGE: Turn = &["perehod-1", "perehod-2"];
 pub const CART: Turn = &["telezhka-din-din", "telezhka-din-din-2"];
+pub const CART_STOPPED: Turn = &["telezhka-vstala"];
+/// Птичка подпрыгивает и поёт.
 pub const BIRD: Turn = &[
     "pryzhok-pruzhinka",
     "pryzhok-pruzhinka-2",
     "pryzhok-pruzhinka-3",
 ];
+pub const BIRD_SONG: Turn = &["ptica-1", "ptica-2"];
 pub const BELL: Turn = &[
     "kolokol-1",
     "kolokol-2",
@@ -124,12 +158,16 @@ pub const LETTER_TAKEN: Turn = &["pismo-v-telezhku"];
 pub const NOT_NOW: Turn = &["ne-seychas-1", "ne-seychas-2"];
 /// Хозяин раскрывает письмо.
 pub const LETTER_OPENED: Turn = &["pismo-raskryto-1", "pismo-raskryto-2"];
+/// Письмо доставлено: почта ставит штемпель.
+pub const DELIVERED: Turn = &["shtempel-1", "shtempel-2"];
 pub const STAMP: Turn = &["marka-chpok", "marka-chpok-2"];
 pub const GIFT: Turn = &["podarok", "podarok-2"];
 /// Предмет взят.
 pub const TAKEN: Turn = &["predmet-vzyat-1", "predmet-vzyat-2", "predmet-vzyat-3"];
 /// Не туда: предмет катится обратно.
 pub const MISS: Turn = &["neudacha-1", "neudacha-2", "neudacha-3"];
+/// И сам катится на место.
+pub const ROLLS_BACK: Turn = &["katitsya-nazad-1", "katitsya-nazad-2"];
 pub const HINT: Turn = &["podskazka"];
 pub const ROUND: Turn = &["raund-1", "raund-2"];
 pub const BUSH: Turn = &["kust-1", "kust-2", "kust-3"];
@@ -160,11 +198,17 @@ pub const MOON: Turn = &["luna"];
 pub const CRICKET: Turn = &["nochnoy-sverchok-1", "nochnoy-sverchok-2"];
 /// Кнопка «Иди в угут» появилась и зовёт.
 pub const CORNER_CALLS: Turn = &["knopka-zovet-bubenchik"];
-/// Житель бежит шалить.
-pub const SCURRY: Turn = &["topotok-s-dobychey"];
-/// Понуро идёт в угол, садится на табуретку.
-pub const TRUDGE: Turn = &["shagi-ponurye"];
+/// Житель вышел шалить.
+pub const SURPRISE: Turn = &["udivlenie"];
+/// Садится в углу на табуретку, потом спрыгивает с неё.
 pub const STOOL: Turn = &["taburetka"];
+pub const JUMPED_OFF: Turn = &["prizemlenie-1", "prizemlenie-2"];
+/// Сами проказы: лейка, топоток с маркой, ключ, огонёк, подушка. Кот просто ест.
+pub const WATERING: Turn = &["leyka"];
+pub const SCURRY: Turn = &["topotok-s-dobychey"];
+pub const KEY: Turn = &["klyuch"];
+pub const PUFF: Turn = &["pyh-1", "pyh-2"];
+pub const PILLOW: Turn = &["podushka-1", "podushka-2"];
 /// Проказа исправлена.
 pub const FIXED: Turn = &["vse-ispravleno"];
 pub const YUM: Turn = &["nyam-1", "nyam-2", "nyam-3"];
@@ -172,18 +216,26 @@ pub const YUM: Turn = &["nyam-1", "nyam-2", "nyam-3"];
 /// Все короткие звуки, которые может назвать ядро.
 pub fn effects() -> Vec<&'static str> {
     let turns = [
+        PIGEON,
+        DOOR_OPENED,
+        DOOR_CLOSED,
+        PASSAGE,
         CART,
+        CART_STOPPED,
         BIRD,
+        BIRD_SONG,
         BELL,
         FOUNTAIN,
         LETTERS_SHOWN,
         LETTER_TAKEN,
         NOT_NOW,
         LETTER_OPENED,
+        DELIVERED,
         STAMP,
         GIFT,
         TAKEN,
         MISS,
+        ROLLS_BACK,
         HINT,
         ROUND,
         BUSH,
@@ -196,9 +248,14 @@ pub fn effects() -> Vec<&'static str> {
         CLOCK_FIXED,
         YUM,
         CORNER_CALLS,
-        SCURRY,
-        TRUDGE,
+        SURPRISE,
         STOOL,
+        JUMPED_OFF,
+        WATERING,
+        SCURRY,
+        KEY,
+        PUFF,
+        PILLOW,
         FIXED,
         WINDOWS,
         MOON,
@@ -206,9 +263,11 @@ pub fn effects() -> Vec<&'static str> {
         ALBUM_OPENED,
         ALBUM_CLOSED,
     ];
-    let mut all = vec![PIGEON_NOTE, YAWN];
+    let mut all = vec![PLAY, YAWN, WHEELS, STEPS, TRUDGE];
     all.extend(turns.into_iter().flatten());
     all.extend(Resident::ALL.map(Resident::note));
     all.extend(crate::arcade::effects());
+    all.sort_unstable();
+    all.dedup();
     all
 }

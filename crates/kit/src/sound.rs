@@ -18,6 +18,8 @@ use std::task::Poll;
 const EFFECTS: usize = 3;
 /// Громкость музыки: тише эффектов.
 const MUSIC_VOLUME: f32 = 0.7;
+/// Громкость фона. Файлы и сами тихие.
+const AIR_VOLUME: f32 = 0.8;
 /// За сколько секунд музыка приходит.
 const FADE_IN: f32 = 0.6;
 /// За сколько секунд музыка уходит. Меньше, чем закрывается занавес между сценами
@@ -41,12 +43,14 @@ pub struct Sounds {
     looping: Vec<String>,
     effects: Slots,
     music: Fader,
+    /// Тихий фон места.
+    air: Fader,
     intro: Option<Intro>,
     /// Чья запись голоса звучит. Голос всегда один.
     voice: Option<String>,
     duck: Duck,
     volumes: Volumes,
-    /// Громкость музыки сменили: её надо сказать тому, что уже играет.
+    /// Громкость сменили: её надо сказать музыке и фону, которые уже играют.
     retune: bool,
     /// Секунды активного времени.
     now: f64,
@@ -160,6 +164,7 @@ impl Sounds {
         }
         self.looping.retain(|c| c != code);
         self.music.forget(code);
+        self.air.forget(code);
         self.intro.take_if(|i| i.code == code);
         self.voice.take_if(|c| c == code);
     }
@@ -214,7 +219,7 @@ impl Sounds {
     }
 
     /// Включает звук по кругу. Повторный вызов ничего не меняет.
-    pub fn start_loop(&mut self, code: &str, volume: f32) {
+    fn start_loop(&mut self, code: &str, volume: f32) {
         if self.silent || self.looping.iter().any(|c| c == code) {
             return;
         }
@@ -224,23 +229,24 @@ impl Sounds {
         }
     }
 
-    /// Выключает звук, идущий по кругу.
-    pub fn stop_loop(&mut self, code: &str) {
-        if let Some(i) = self.looping.iter().position(|c| c == code) {
-            self.looping.remove(i);
-            if let Some(l) = self.map.get(code) {
+    /// По кругу идут только эти звуки: лишние смолкают, новые начинаются.
+    pub fn keep_loops(&mut self, wanted: &[&str], volume: f32) {
+        let (map, looping) = (&self.map, &mut self.looping);
+        looping.retain(|code| {
+            let keep = wanted.contains(&code.as_str());
+            if let (false, Some(l)) = (keep, map.get(code)) {
                 audio::stop_sound(&l.sound);
             }
+            keep
+        });
+        for code in wanted {
+            self.start_loop(code, volume);
         }
     }
 
-    /// Выключает все звуки по кругу.
-    pub fn stop_all_loops(&mut self) {
-        for code in std::mem::take(&mut self.looping) {
-            if let Some(l) = self.map.get(&code) {
-                audio::stop_sound(&l.sound);
-            }
-        }
+    /// Плавно меняет тихий фон места. `None` убирает его.
+    pub fn set_air(&mut self, code: Option<&str>) {
+        self.air.wish(code);
     }
 
     /// Плавно меняет музыку: прежняя уходит, новая приходит. `None` убирает музыку.
@@ -292,7 +298,7 @@ impl Sounds {
     /// Громкость, которую выбрал взрослый. Музыка меняется сразу, остальное со следующего
     /// звука.
     pub fn set_volumes(&mut self, volumes: Volumes) {
-        self.retune |= volumes.music != self.volumes.music;
+        self.retune |= volumes != self.volumes;
         self.volumes = volumes;
     }
 
@@ -323,8 +329,8 @@ impl Sounds {
     /// Ход времени: плавная смена музыки. На паузе не вызывается.
     pub fn tick(&mut self, seconds: f32) {
         self.now += seconds as f64;
-        let ducked = self.duck.tick(self.voice.is_some(), seconds);
-        let ducked = ducked | std::mem::take(&mut self.retune);
+        let retuned = std::mem::take(&mut self.retune);
+        let ducked = self.duck.tick(self.voice.is_some(), seconds) | retuned;
         let volume = self.music_volume();
         if let Some(i) = &mut self.intro {
             let level = i.tick(seconds / FADE_OUT).or(ducked.then_some(i.level));
@@ -336,20 +342,22 @@ impl Sounds {
                 }
             }
         }
-        let mut changes = self.music.tick(seconds / FADE_IN, seconds / FADE_OUT);
-        if let (true, true, Some((code, level))) = (ducked, changes.is_empty(), &self.music.playing)
-        {
-            changes.push(Change::Volume(code.clone(), *level));
-        }
-        for change in changes {
-            let (Change::Start(code) | Change::Volume(code, _) | Change::Stop(code)) = &change;
-            let Some(l) = self.map.get(code) else {
-                continue;
-            };
-            match change {
-                Change::Start(_) => audio::play_sound(&l.sound, params(true, 0.0)),
-                Change::Volume(_, v) => audio::set_sound_volume(&l.sound, v * volume),
-                Change::Stop(_) => audio::stop_sound(&l.sound),
+        let air = AIR_VOLUME * self.volumes.effects;
+        let layers = [
+            (&mut self.music, volume, ducked),
+            (&mut self.air, air, retuned),
+        ];
+        for (fader, volume, changed) in layers {
+            for change in fader.changes(seconds, changed) {
+                let (Change::Start(code) | Change::Volume(code, _) | Change::Stop(code)) = &change;
+                let Some(l) = self.map.get(code) else {
+                    continue;
+                };
+                match change {
+                    Change::Start(_) => audio::play_sound(&l.sound, params(true, 0.0)),
+                    Change::Volume(_, v) => audio::set_sound_volume(&l.sound, v * volume),
+                    Change::Stop(_) => audio::stop_sound(&l.sound),
+                }
             }
         }
     }
@@ -357,7 +365,7 @@ impl Sounds {
     /// Пауза: всё смолкает.
     pub fn pause(&mut self) {
         self.silent = true;
-        self.stop_all_loops();
+        self.looping.clear();
         for l in self.map.values() {
             audio::stop_sound(&l.sound);
         }
@@ -366,6 +374,7 @@ impl Sounds {
         self.voice = None;
         self.duck = Duck::default();
         self.music.interrupted();
+        self.air.interrupted();
     }
 
     /// Возврат: музыка начинается заново и плавно.
@@ -424,6 +433,15 @@ impl Fader {
     /// Звук остановлен снаружи: при возврате нужная музыка начнётся с нуля.
     fn interrupted(&mut self) {
         self.playing = None;
+    }
+
+    /// Что сказать движку за эти секунды. `louder`: сменилась общая громкость.
+    fn changes(&mut self, seconds: f32, louder: bool) -> Vec<Change> {
+        let mut out = self.tick(seconds / FADE_IN, seconds / FADE_OUT);
+        if let (true, true, Some((code, level))) = (louder, out.is_empty(), &self.playing) {
+            out.push(Change::Volume(code.clone(), *level));
+        }
+        out
     }
 
     /// `rise` и `fall`: на какую долю громкости музыка приходит и уходит за это время.
@@ -492,6 +510,16 @@ mod tests {
         assert_eq!(f.tick(0.5, 0.5), [Change::Volume("a".into(), 0.5)]);
         assert_eq!(f.tick(0.5, 0.5), [Change::Stop("a".into())]);
         assert_eq!(f.tick(0.5, 0.5), [Change::Start("b".into())]);
+    }
+
+    #[test]
+    fn new_volume_is_told_to_what_already_plays() {
+        let mut f = Fader::default();
+        assert_eq!(f.changes(1.0, true), [], "ничего не играет");
+        f.wish(Some("a"));
+        f.at_once("a");
+        assert_eq!(f.changes(1.0, false), []);
+        assert_eq!(f.changes(1.0, true), [Change::Volume("a".into(), 1.0)]);
     }
 
     #[test]

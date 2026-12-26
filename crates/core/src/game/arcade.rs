@@ -34,10 +34,7 @@ impl Game {
 
     pub(super) fn act_in_arcade(&mut self, r: Resident, id: TargetId, out: &mut Vec<Command>) {
         match id {
-            arcade::BACK | arcade::LEAVE => {
-                out.push(Command::Sound(content::DOOR));
-                self.leave_arcade(r, out);
-            }
+            arcade::BACK | arcade::LEAVE => self.leave_arcade(r, out),
             _ => {
                 let events = self.arcade.as_mut().map(|a| a.act(id));
                 self.arcade_events(r, events.unwrap_or_default(), out);

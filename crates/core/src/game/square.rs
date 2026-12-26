@@ -124,13 +124,17 @@ impl Game {
         } else if let Some((actor, sounds)) = toy {
             out.push(Command::React(actor));
             self.sound(sounds, out);
+            if id == town::TREE {
+                self.sound(content::BIRD_SONG, out);
+            }
         } else if id == town::ALBUM {
             self.sound(content::ALBUM_OPENED, out);
             self.open(Scene::Album, out);
         } else if id == town::POST {
             self.pokes = before;
             let words = (self.life.day.phase == Phase::Free).then_some("golub-pochta");
-            self.poke(Speaker::Pigeon, content::PIGEON_NOTE, words, out);
+            let coo = self.next_sound(content::PIGEON);
+            self.poke(Speaker::Pigeon, coo, words, out);
         } else if let Some(r) = town::letter_of(id) {
             self.take_letter(r, out);
         } else if let Some(r) = town::house_of(id) {
