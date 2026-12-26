@@ -285,6 +285,8 @@ impl Shell {
                         OpResult::Failed
                     }
                 };
+                // Журнал не отстаёт от сохранения: если игру убьют, видно, что записано.
+                self.journal.flush();
                 return Some(Input::Finished(op, result));
             }
         }
