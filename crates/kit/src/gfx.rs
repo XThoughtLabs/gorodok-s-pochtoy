@@ -5,7 +5,7 @@
 
 use crate::assets::{load_bytes, load_texture, parent_dir};
 use crate::canvas::Viewport;
-use crate::puppet::{Placement, Puppet, PuppetData, Quad};
+use crate::puppet::{Affine, Placement, Pose, Puppet, PuppetData, Quad};
 use contract::{CANVAS_H, CANVAS_W};
 use macroquad::color::Color;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
@@ -37,6 +37,22 @@ impl PuppetSprite {
         let puppet = Puppet::new(data).map_err(|e| format!("{rel_json}: {e}"))?;
         Ok(PuppetSprite { puppet, textures })
     }
+}
+
+/// Вся картинка целиком для [`Painter::quad`].
+pub const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+fn vertices(
+    view: &Viewport,
+    corners: [[f32; 2]; 4],
+    [left, top, right, bottom]: [f32; 4],
+    colors: [Color; 4],
+) -> [Vertex; 4] {
+    let uv = [(left, top), (right, top), (right, bottom), (left, bottom)];
+    std::array::from_fn(|i| {
+        let (sx, sy) = view.to_screen(corners[i][0], corners[i][1]);
+        Vertex::new(sx, sy, 0.0, uv[i].0, uv[i].1, colors[i])
+    })
 }
 
 /// Художник одного кадра.
@@ -161,20 +177,45 @@ impl Painter {
         place: &Placement,
         tint: Color,
     ) {
-        self.quads.clear();
-        sprite.puppet.quads(anim, time, place, &mut self.quads);
-        const UV: [(f32, f32); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-        for q in &self.quads {
-            self.mesh.vertices.clear();
-            for (corner, (u, v)) in q.corners.iter().zip(UV) {
-                let (sx, sy) = self.view.to_screen(corner[0], corner[1]);
-                self.mesh
-                    .vertices
-                    .push(Vertex::new(sx, sy, 0.0, u, v, tint));
-            }
-            self.mesh.texture = Some(sprite.textures[q.part].clone());
-            draw_mesh(&self.mesh);
+        let mut quads = std::mem::take(&mut self.quads);
+        quads.clear();
+        sprite.puppet.quads(anim, time, place, &mut quads);
+        self.puppet_parts(sprite, quads, tint);
+    }
+
+    /// Кукла в готовой позе. `place` переводит точки холста куклы в точки холста игры.
+    pub fn posed(&mut self, sprite: &PuppetSprite, pose: &Pose, place: &Affine, tint: Color) {
+        let mut quads = std::mem::take(&mut self.quads);
+        quads.clear();
+        sprite.puppet.quads_posed(pose, place, &mut quads);
+        self.puppet_parts(sprite, quads, tint);
+    }
+
+    fn puppet_parts(&mut self, sprite: &PuppetSprite, quads: Vec<Quad>, tint: Color) {
+        for q in &quads {
+            self.quad(Some(&sprite.textures[q.part]), q.corners, WHOLE, [tint; 4]);
         }
+        // Память списка остаётся для следующей куклы.
+        self.quads = quads;
+    }
+
+    /// Четырёхугольник по четырём точкам холста: картинка или, без неё, заливка. Углы идут
+    /// по часовой стрелке от левого верхнего. `part` это видимая часть картинки: левый,
+    /// верхний, правый и нижний край в долях, вся картинка это [`WHOLE`]. Цвет задан в
+    /// каждом углу и плавно меняется между ними.
+    pub fn quad(
+        &mut self,
+        texture: Option<&Texture2D>,
+        corners: [[f32; 2]; 4],
+        part: [f32; 4],
+        colors: [Color; 4],
+    ) {
+        self.mesh.vertices.clear();
+        self.mesh
+            .vertices
+            .extend(vertices(&self.view, corners, part, colors));
+        self.mesh.texture = texture.cloned();
+        draw_mesh(&self.mesh);
         self.mesh.texture = None;
     }
 
@@ -236,5 +277,41 @@ fn spot_texture() -> Texture2D {
 impl Default for Painter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quad_puts_corners_on_the_screen_and_keeps_part_and_colours() {
+        // Планшет 1920×1200: масштаб 10/9, видны точки холста от 96 до 1824.
+        let view = Viewport::fit(1920.0, 1200.0);
+        let corners = [[96.0, 0.0], [1824.0, 0.0], [1824.0, 1080.0], [96.0, 1080.0]];
+        let colors = [
+            colors::WHITE,
+            colors::RED,
+            Color::new(0.0, 0.0, 0.0, 0.0),
+            colors::BLACK,
+        ];
+        let v = vertices(&view, corners, [0.0, 0.25, 0.5, 1.0], colors);
+        let at = v.map(|v| (v.position.x.round(), v.position.y.round()));
+        assert_eq!(
+            at,
+            [(0.0, 0.0), (1920.0, 0.0), (1920.0, 1200.0), (0.0, 1200.0)]
+        );
+        let uv = v.map(|v| (v.uv.x, v.uv.y));
+        assert_eq!(uv, [(0.0, 0.25), (0.5, 0.25), (0.5, 1.0), (0.0, 1.0)]);
+        assert_eq!(v[0].color, [255; 4]);
+        assert_eq!(v[2].color, [0; 4]);
+    }
+
+    #[test]
+    fn whole_picture_goes_from_edge_to_edge() {
+        let view = Viewport::fit(1920.0, 1080.0);
+        let v = vertices(&view, [[0.0; 2]; 4], WHOLE, [colors::WHITE; 4]);
+        let uv = v.map(|v| (v.uv.x, v.uv.y));
+        assert_eq!(uv, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
     }
 }

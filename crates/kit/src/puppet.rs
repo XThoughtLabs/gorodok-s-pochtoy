@@ -145,6 +145,26 @@ impl Affine {
         }
     }
 
+    pub fn scale(sx: f32, sy: f32) -> Affine {
+        Affine {
+            a: sx,
+            d: sy,
+            ..Affine::IDENTITY
+        }
+    }
+
+    /// Поворот на экране по часовой стрелке, угол в радианах.
+    pub fn rotate(angle: f32) -> Affine {
+        let (s, c) = angle.sin_cos();
+        Affine {
+            a: c,
+            b: -s,
+            c: s,
+            d: c,
+            ..Affine::IDENTITY
+        }
+    }
+
     /// Произведение `self · rhs`: сначала действует `rhs`, потом `self`.
     pub fn then_after(self, rhs: Affine) -> Affine {
         Affine {
@@ -202,6 +222,36 @@ pub struct Quad {
     pub corners: [[f32; 2]; 4],
 }
 
+/// Поза куклы в один миг: лицо, предметы и позы гнёзд. Её можно смешать с другой позой
+/// той же куклы и поправить перед рисованием.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pose<'a> {
+    pub face: &'a str,
+    /// Предметы в руках: часть с предметом видна, только если он назван здесь.
+    pub props: &'a [String],
+    /// Поза по номеру гнезда.
+    slots: Vec<SlotPose>,
+}
+
+impl<'a> Pose<'a> {
+    /// Поза между двумя: доля 0 даёт `from`, доля 1 даёт `to`. Лицо и предметы меняются
+    /// на середине. Обе позы должны быть одной куклы.
+    pub fn mix(from: &Pose<'a>, to: &Pose<'a>, part: f32) -> Pose<'a> {
+        let part = part.clamp(0.0, 1.0);
+        let near = if part > 0.5 { to } else { from };
+        Pose {
+            face: near.face,
+            props: near.props,
+            slots: from
+                .slots
+                .iter()
+                .zip(&to.slots)
+                .map(|(a, b)| SlotPose::lerp(*a, *b, part))
+                .collect(),
+        }
+    }
+}
+
 struct Frame {
     face: String,
     props: Vec<String>,
@@ -217,6 +267,8 @@ struct Anim {
 /// Проверенная кукла, готовая к расчёту кадров.
 pub struct Puppet {
     data: PuppetData,
+    /// Имена гнёзд.
+    slots: Vec<String>,
     /// Номер гнезда каждой части.
     slot_of: Vec<usize>,
     anims: BTreeMap<String, Anim>,
@@ -301,8 +353,10 @@ impl Puppet {
                 },
             );
         }
+        let slots = slots.into_iter().map(str::to_string).collect();
         Ok(Puppet {
             data,
+            slots,
             slot_of,
             anims,
         })
@@ -336,76 +390,78 @@ impl Puppet {
         ]
     }
 
-    /// Считает четырёхугольники видимых частей в порядке рисования и дописывает их в
-    /// `out`. `time` это секунды от начала анимации; незацикленная анимация
-    /// останавливается на последнем кадре. Между кадрами поза сглаживается.
-    pub fn quads(&self, anim: &str, time: f32, place: &Placement, out: &mut Vec<Quad>) {
-        let Some(a) = self.anims.get(anim) else {
-            return;
-        };
+    /// Поза анимации на кадре `frame` (кадры считаются с нуля, доля кадра сглаживается).
+    /// Зацикленная анимация повторяется в обе стороны, остальные стоят на крайних кадрах.
+    pub fn pose(&self, anim: &str, frame: f32) -> Option<Pose<'_>> {
+        let a = self.anims.get(anim)?;
         let n = a.frames.len();
-        let pos = if time.is_finite() && time > 0.0 {
-            time * self.data.fps
-        } else {
-            0.0
-        };
+        let pos = if frame.is_finite() { frame } else { 0.0 };
         let (i0, i1, t) = if a.looped {
-            let p = pos % n as f32;
+            let p = pos.rem_euclid(n as f32);
             let i = (p.floor() as usize).min(n - 1);
             (i, (i + 1) % n, p - i as f32)
         } else {
+            let pos = pos.max(0.0);
             let i = (pos.floor() as usize).min(n - 1);
             (i, (i + 1).min(n - 1), (pos - i as f32).clamp(0.0, 1.0))
         };
         let (f0, f1) = (&a.frames[i0], &a.frames[i1]);
+        let slots = f0.pose.iter().zip(&f1.pose);
+        Some(Pose {
+            face: &f0.face,
+            props: &f0.props,
+            slots: slots.map(|(a, b)| SlotPose::lerp(*a, *b, t)).collect(),
+        })
+    }
 
-        // Матрицы частей на холсте куклы. Родитель может стоять в списке позже
-        // ребёнка, поэтому считаем по цепочке, а не по порядку.
-        let parts = &self.data.parts;
-        let local: Vec<Affine> = parts
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let s = self.slot_of[i];
-                Affine::from_pose(p.pivot, SlotPose::lerp(f0.pose[s], f1.pose[s], t))
-            })
-            .collect();
+    /// Поза одного гнезда, чтобы её поправить. У героя без хвоста гнезда `tail` нет.
+    pub fn slot_mut<'p>(&self, pose: &'p mut Pose, slot: &str) -> Option<&'p mut SlotPose> {
+        let i = self.slots.iter().position(|s| s == slot)?;
+        pose.slots.get_mut(i)
+    }
 
-        // Постановка на холст игры: перенос точки опоры в ноль, масштаб, зеркало, перенос.
+    /// Матрица постановки на холст игры: перенос точки опоры в ноль, масштаб, зеркало,
+    /// перенос на место.
+    pub fn placing(&self, place: &Placement) -> Affine {
         let sx = if place.flip {
             -place.scale
         } else {
             place.scale
         };
         let [ax, ay] = self.data.anchor;
-        let placing = Affine {
+        Affine {
             a: sx,
             b: 0.0,
             c: 0.0,
             d: place.scale,
             tx: place.x - sx * ax,
             ty: place.y - place.scale * ay,
-        };
+        }
+    }
 
-        for (i, p) in parts.iter().enumerate() {
-            if let Some(face) = &p.face {
-                if *face != f0.face {
-                    continue;
-                }
+    /// Считает четырёхугольники видимых частей в порядке рисования и дописывает их в
+    /// `out`. `time` это секунды от начала анимации; незацикленная анимация
+    /// останавливается на последнем кадре. Между кадрами поза сглаживается.
+    pub fn quads(&self, anim: &str, time: f32, place: &Placement, out: &mut Vec<Quad>) {
+        // До начала анимации стоит её первый кадр.
+        let time = if time.is_finite() { time.max(0.0) } else { 0.0 };
+        if let Some(pose) = self.pose(anim, time * self.data.fps) {
+            self.quads_posed(&pose, &self.placing(place), out);
+        }
+    }
+
+    /// То же для готовой позы и любой матрицы постановки: она переводит точки холста
+    /// куклы в точки холста игры.
+    pub fn quads_posed(&self, pose: &Pose, place: &Affine, out: &mut Vec<Quad>) {
+        for (i, p) in self.data.parts.iter().enumerate() {
+            if p.face.as_ref().is_some_and(|f| f != pose.face) {
+                continue;
             }
-            if let Some(prop) = &p.prop {
-                if !f0.props.iter().any(|x| x == prop) {
-                    continue;
-                }
+            if p.prop.as_ref().is_some_and(|x| !pose.props.contains(x)) {
+                continue;
             }
-            let mut m = local[i];
-            let mut cur = p.parent;
-            while let Some(j) = cur {
-                m = local[j].then_after(m);
-                cur = parts[j].parent;
-            }
-            let m = placing
-                .then_after(m)
+            let m = place
+                .then_after(self.part_matrix(i, pose))
                 .then_after(Affine::translate(p.x, p.y));
             out.push(Quad {
                 part: i,
@@ -417,6 +473,34 @@ impl Puppet {
                 ],
             });
         }
+    }
+
+    /// Где сейчас точка части: `at` это доли ширины и высоты картинки. Так находят
+    /// ладонь, чтобы вложить в неё предмет.
+    pub fn point_of(
+        &self,
+        slot: &str,
+        at: [f32; 2],
+        pose: &Pose,
+        place: &Affine,
+    ) -> Option<[f32; 2]> {
+        let i = self.data.parts.iter().position(|p| p.slot == slot)?;
+        let p = &self.data.parts[i];
+        let m = place.then_after(self.part_matrix(i, pose));
+        Some(m.apply(p.x + p.w * at[0], p.y + p.h * at[1]))
+    }
+
+    /// Матрица части на холсте куклы вместе со всеми её родителями.
+    fn part_matrix(&self, part: usize, pose: &Pose) -> Affine {
+        let parts = &self.data.parts;
+        let own = |i: usize| Affine::from_pose(parts[i].pivot, pose.slots[self.slot_of[i]]);
+        let mut m = own(part);
+        let mut cur = parts[part].parent;
+        while let Some(j) = cur {
+            m = own(j).then_after(m);
+            cur = parts[j].parent;
+        }
+        m
     }
 }
 
@@ -689,6 +773,99 @@ mod tests {
                 rot: 5.0,
                 ..SlotPose::default()
             }
+        );
+    }
+
+    #[test]
+    fn ready_pose_gives_the_same_picture_as_the_animation() {
+        let turned = SlotPose {
+            rot: 30.0,
+            dx: 4.0,
+            ..SlotPose::default()
+        };
+        let p = Puppet::new(data(vec![frame(&[]), frame(&[("torso", turned)])], true)).unwrap();
+        let place = Placement {
+            x: 300.0,
+            y: 400.0,
+            scale: 0.5,
+            flip: true,
+        };
+        let (mut by_time, mut by_pose) = (Vec::new(), Vec::new());
+        p.quads("a", 0.05, &place, &mut by_time);
+        let pose = p.pose("a", 0.5).unwrap();
+        p.quads_posed(&pose, &p.placing(&place), &mut by_pose);
+        assert_eq!(by_time, by_pose);
+        assert!(!by_pose.is_empty());
+    }
+
+    #[test]
+    fn looped_pose_repeats_both_ways_and_the_other_kind_stops_at_its_ends() {
+        let up = |dy| {
+            let pose = SlotPose {
+                dy,
+                ..SlotPose::default()
+            };
+            frame(&[("torso", pose)])
+        };
+        let frames = || vec![up(0.0), up(10.0), up(20.0)];
+        let dy = |p: &Puppet, f: f32| {
+            let mut pose = p.pose("a", f).unwrap();
+            p.slot_mut(&mut pose, "torso").unwrap().dy
+        };
+        let looped = Puppet::new(data(frames(), true)).unwrap();
+        assert_eq!(dy(&looped, 0.0), 0.0);
+        assert_eq!(dy(&looped, 1.0), 10.0);
+        assert_eq!(dy(&looped, 3.0), 0.0, "за последним кадром снова первый");
+        assert_eq!(dy(&looped, -1.0), 20.0);
+        assert_eq!(dy(&looped, 2.5), 10.0, "между последним и первым");
+        let once = Puppet::new(data(frames(), false)).unwrap();
+        assert_eq!(dy(&once, -1.0), 0.0);
+        assert_eq!(dy(&once, 99.0), 20.0, "за последним кадром стоит последний");
+        assert!(once.pose("net", 0.0).is_none());
+    }
+
+    #[test]
+    fn mix_starts_at_one_pose_and_ends_at_the_other() {
+        let far = SlotPose {
+            rot: 40.0,
+            sx: 2.0,
+            ..SlotPose::default()
+        };
+        let mut second = frame(&[("torso", far)]);
+        second.face = "g".into();
+        let p = Puppet::new(data(vec![frame(&[]), second], true)).unwrap();
+        let (a, b) = (p.pose("a", 0.0).unwrap(), p.pose("a", 1.0).unwrap());
+        assert_eq!(Pose::mix(&a, &b, 0.0), a);
+        assert_eq!(Pose::mix(&a, &b, 1.0), b);
+        assert_eq!(Pose::mix(&a, &b, -5.0), a);
+        assert_eq!(Pose::mix(&a, &b, 5.0), b);
+        let mut half = Pose::mix(&a, &b, 0.5);
+        assert_eq!(half.face, "f", "лицо меняется после середины");
+        let torso = p.slot_mut(&mut half, "torso").unwrap();
+        assert_eq!((torso.rot, torso.sx), (20.0, 1.5));
+        assert!(p.slot_mut(&mut half, "tail").is_none());
+    }
+
+    #[test]
+    fn point_of_a_part_follows_its_parent() {
+        let p = Puppet::new(data(vec![frame(&[])], true)).unwrap();
+        let mut pose = p.pose("a", 0.0).unwrap();
+        // Голова 20×10 стоит в точке (100, 40), её середина (110, 45).
+        let middle = |pose: &Pose, m: Affine| p.point_of("head", [0.5, 0.5], pose, &m).unwrap();
+        assert_eq!(middle(&pose, Affine::IDENTITY), [110.0, 45.0]);
+        p.slot_mut(&mut pose, "torso").unwrap().dx = 7.0;
+        assert_eq!(middle(&pose, Affine::scale(2.0, 1.0)), [234.0, 45.0]);
+        assert!(p
+            .point_of("tail", [0.0, 0.0], &pose, &Affine::IDENTITY)
+            .is_none());
+    }
+
+    #[test]
+    fn rotation_goes_clockwise_on_the_screen() {
+        let [x, y] = Affine::rotate(std::f32::consts::FRAC_PI_2).apply(1.0, 0.0);
+        assert!(
+            x.abs() < 1e-6 && (y - 1.0).abs() < 1e-6,
+            "вправо стало вниз"
         );
     }
 }
