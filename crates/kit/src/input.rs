@@ -1,0 +1,94 @@
+//! Сбор сырого ввода из движка: мышь, касания, сворачивание окна.
+//!
+//! Касания и мышь идут раздельно: подмена касаний мышью выключена, иначе одно
+//! касание пришло бы дважды. Точки отдаются в тех же единицах, что и размер экрана.
+
+use crate::gesture::{RawInput, MOUSE};
+use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
+use macroquad::miniquad::{self, EventHandler, MouseButton, TouchPhase};
+
+/// Все кнопки мыши равны, но у каждой свой номер указателя: подъём правой кнопки
+/// не завершает жест левой, а вторая кнопка во время жеста не учитывается.
+fn mouse_pointer(button: MouseButton) -> u64 {
+    match button {
+        MouseButton::Left => MOUSE,
+        MouseButton::Right => MOUSE - 1,
+        MouseButton::Middle => MOUSE - 2,
+        MouseButton::Unknown => MOUSE - 3,
+    }
+}
+
+/// Источник сырого ввода. Создаётся один раз после открытия окна.
+pub struct Input {
+    subscriber: usize,
+    collector: Collector,
+}
+
+#[derive(Default)]
+struct Collector {
+    events: Vec<RawInput>,
+    dpi: f32,
+}
+
+impl EventHandler for Collector {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+
+    fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.events.push(RawInput::Down {
+            pointer: mouse_pointer(button),
+            x: x / self.dpi,
+            y: y / self.dpi,
+        });
+    }
+
+    fn mouse_button_up_event(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.events.push(RawInput::Up {
+            pointer: mouse_pointer(button),
+            x: x / self.dpi,
+            y: y / self.dpi,
+        });
+    }
+
+    fn touch_event(&mut self, phase: TouchPhase, id: u64, x: f32, y: f32) {
+        let (x, y) = (x / self.dpi, y / self.dpi);
+        match phase {
+            TouchPhase::Started => self.events.push(RawInput::Down { pointer: id, x, y }),
+            TouchPhase::Ended => self.events.push(RawInput::Up { pointer: id, x, y }),
+            TouchPhase::Cancelled => self.events.push(RawInput::Cancel { pointer: id }),
+            TouchPhase::Moved => {}
+        }
+    }
+
+    fn window_minimized_event(&mut self) {
+        self.events.push(RawInput::Paused);
+    }
+
+    fn window_restored_event(&mut self) {
+        self.events.push(RawInput::Resumed);
+    }
+}
+
+impl Input {
+    pub fn new() -> Input {
+        macroquad::input::simulate_mouse_with_touch(false);
+        Input {
+            subscriber: register_input_subscriber(),
+            collector: Collector::default(),
+        }
+    }
+
+    /// События, пришедшие с прошлого вызова, по порядку. Вызывать каждый кадр.
+    pub fn poll(&mut self) -> Vec<RawInput> {
+        let dpi = miniquad::window::dpi_scale();
+        self.collector.dpi = if dpi > 0.0 { dpi } else { 1.0 };
+        repeat_all_miniquad_input(&mut self.collector, self.subscriber);
+        std::mem::take(&mut self.collector.events)
+    }
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self::new()
+    }
+}

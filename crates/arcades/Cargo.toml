@@ -1,9 +1,9 @@
 [package]
 name = "arcades"
-version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "Правила мини-аркад «Городка с почтой»: без движка, только целые числа"
-publish = false
+description = "Правила мини-аркад. Папкой владеет задание «Разработать мини-аркады для игры»"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
+contract = { path = "../contract" }

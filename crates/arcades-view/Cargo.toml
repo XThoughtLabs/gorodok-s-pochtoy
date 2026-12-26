@@ -1,10 +1,10 @@
 [package]
 name = "arcades-view"
-version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "Сцены мини-аркад «Городка с почтой»: что нарисовать по состоянию игры"
-publish = false
+description = "Сцены мини-аркад: что нарисовать по состоянию игры. Папкой владеет задание «Разработать мини-аркады для игры»"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 arcades = { path = "../arcades" }
+contract = { path = "../contract" }
