@@ -7,21 +7,25 @@
 //! Файл это две строки: заголовок с версией, номером записи и контрольной суммой, и
 //! сам снимок.
 
-use crate::content::Resident;
+use crate::day::Life;
 use serde::{Deserialize, Serialize};
 
-/// Версия формата. Файл с большей версией игра не трогает.
-pub const FORMAT: u32 = 1;
+/// Версия формата. Файл с большей версией игра не трогает. Первая версия хранила только
+/// место тележки: она читается, день в ней начинается с утра.
+pub const FORMAT: u32 = 2;
+const OLDEST: u32 = 1;
 
 /// Всё, что нужно, чтобы продолжить с того же места.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// В чьём доме идёт игра; `None` на площади.
-    pub house: Option<Resident>,
     pub cart_x: f32,
     pub cart_y: f32,
     /// Тележка смотрит влево.
     pub cart_left: bool,
+    /// День, марки, подарки, ступени и настройки. В чьём доме идёт игра, говорит
+    /// начатое задание.
+    #[serde(default)]
+    pub life: Life,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,7 +60,7 @@ fn sum(record: u64, body: &str) -> String {
 }
 
 /// Что нашлось в одном файле.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Slot {
     /// Файла нет.
     Missing,
@@ -86,7 +90,7 @@ pub fn decode(bytes: &[u8]) -> Slot {
         .and_then(|v| v["format"].as_u64());
     match version {
         Some(v) if v > FORMAT as u64 => return Slot::Newer,
-        Some(v) if v == FORMAT as u64 => {}
+        Some(v) if v >= OLDEST as u64 => {}
         _ => return Slot::Damaged,
     }
     let Ok(header) = serde_json::from_str::<Header>(head) else {
@@ -126,9 +130,10 @@ pub enum LoadStatus {
 
 /// Какой снимок взять из двух файлов и чем считать чтение.
 pub fn choose(slots: &[Slot; 2]) -> (Option<Snapshot>, LoadStatus) {
-    let mut best: Option<(u64, Snapshot)> = None;
+    let mut best: Option<(u64, &Snapshot)> = None;
     for s in slots {
-        if let Slot::Good { record, snapshot } = *s {
+        if let Slot::Good { record, snapshot } = s {
+            let record = *record;
             if best.is_none_or(|(r, _)| record > r) {
                 best = Some((record, snapshot));
             }
@@ -149,7 +154,7 @@ pub fn choose(slots: &[Slot; 2]) -> (Option<Snapshot>, LoadStatus) {
     } else {
         LoadStatus::NoFile
     };
-    (best.map(|(_, s)| s), status)
+    (best.map(|(_, s)| s.clone()), status)
 }
 
 /// Куда и с каким номером писать следующий снимок: (номер файла, номер записи).
@@ -180,38 +185,46 @@ pub fn next_write(slots: &[Slot; 2]) -> Option<(usize, u64)> {
 mod tests {
     use super::*;
 
-    const S: Snapshot = Snapshot {
-        house: Some(Resident::Kot),
-        cart_x: 505.0,
-        cart_y: 745.5,
-        cart_left: true,
-    };
+    fn sample() -> Snapshot {
+        let mut life = Life::default().tidy(9);
+        life.morning(Some(20813));
+        life.show_letters();
+        let to = life.day.letters[0];
+        life.choose(to);
+        life.enter(to);
+        Snapshot {
+            cart_x: 505.0,
+            cart_y: 745.5,
+            cart_left: true,
+            life,
+        }
+    }
 
     fn good(record: u64) -> Slot {
         Slot::Good {
             record,
             snapshot: Snapshot {
                 cart_x: record as f32,
-                ..S
+                ..sample()
             },
         }
     }
 
     #[test]
     fn text_is_read_back() {
-        let text = encode(12, &S);
+        let text = encode(12, &sample());
         assert_eq!(
             decode(text.as_bytes()),
             Slot::Good {
                 record: 12,
-                snapshot: S
+                snapshot: sample()
             }
         );
     }
 
     #[test]
     fn cut_or_changed_text_is_damaged_and_never_panics() {
-        let text = encode(12, &S);
+        let text = encode(12, &sample());
         for n in 0..text.len() {
             assert_eq!(decode(&text.as_bytes()[..n]), Slot::Damaged, "длина {n}");
         }
@@ -227,9 +240,21 @@ mod tests {
     #[test]
     fn newer_format_is_recognised_whatever_is_inside() {
         assert_eq!(
-            decode(b"{\"format\":2,\"chto-to\":[1]}\n\xd0\x90\n"),
+            decode(b"{\"format\":3,\"chto-to\":[1]}\n\xd0\x90\n"),
             Slot::Newer
         );
+    }
+
+    /// Такой файл записала сборка этапа 1.
+    #[test]
+    fn first_format_is_read_and_its_day_starts_from_the_morning() {
+        let body = r#"{"house":"kot","cart_x":505.0,"cart_y":745.0,"cart_left":true}"#;
+        let head = format!(r#"{{"format":1,"record":7,"sum":"{}"}}"#, sum(7, body));
+        let Slot::Good { record, snapshot } = decode(format!("{head}\n{body}\n").as_bytes()) else {
+            panic!("не читается")
+        };
+        assert_eq!((record, snapshot.cart_y), (7, 745.0));
+        assert_eq!(snapshot.life, Life::default());
     }
 
     #[test]

@@ -10,6 +10,7 @@ contract = { path = "../contract" }
 gorodok-core = { path = "../core" }
 kit = { path = "../kit" }
 macroquad = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 # Тот же разборщик звука, что внутри движка: проверка раскодирует им каждый файл.

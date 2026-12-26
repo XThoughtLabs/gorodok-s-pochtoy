@@ -74,18 +74,24 @@ impl Resident {
 pub const MUSIC_INTRO: &str = "muz-nachalo";
 pub const MUSIC_TITLE: &str = "muz-zastavka";
 pub const MUSIC_SQUARE: &str = "muz-ploshchad";
+/// Письмо доставлено: играет, пока хозяин и голубь радуются.
+pub const MUSIC_REWARD: &str = "muz-pismo-doshlo";
 pub const PIGEON_NOTE: &str = "nota-golub-fleyta";
 pub const YAWN: &str = "zevok-lenivca";
 /// Кнопка «играть» и дверь отвечают колоколом почты.
 pub const PLAY: &str = "kolokol-8";
 pub const DOOR: &str = "podskazka";
-pub const CART: [&str; 2] = ["telezhka-din-din", "telezhka-din-din-2"];
-pub const BIRD: [&str; 3] = [
+
+/// Звуки одного события: они идут по очереди, чтобы не надоедать.
+pub type Turn = &'static [&'static str];
+
+pub const CART: Turn = &["telezhka-din-din", "telezhka-din-din-2"];
+pub const BIRD: Turn = &[
     "pryzhok-pruzhinka",
     "pryzhok-pruzhinka-2",
     "pryzhok-pruzhinka-3",
 ];
-pub const BELL: [&str; 8] = [
+pub const BELL: Turn = &[
     "kolokol-1",
     "kolokol-2",
     "kolokol-3",
@@ -95,7 +101,7 @@ pub const BELL: [&str; 8] = [
     "kolokol-7",
     "kolokol-8",
 ];
-pub const FOUNTAIN: [&str; 8] = [
+pub const FOUNTAIN: Turn = &[
     "lesenka-1",
     "lesenka-2",
     "lesenka-3",
@@ -105,14 +111,66 @@ pub const FOUNTAIN: [&str; 8] = [
     "lesenka-7",
     "lesenka-8",
 ];
+/// Конверты появились на площади.
+pub const LETTERS_SHOWN: Turn = &["pisma-poyavilis"];
+/// Конверт прыгает в тележку.
+pub const LETTER_TAKEN: Turn = &["pismo-v-telezhku"];
+/// Приехали не к тому: мягко, без осуждения.
+pub const NOT_NOW: Turn = &["ne-seychas-1", "ne-seychas-2"];
+/// Хозяин раскрывает письмо.
+pub const LETTER_OPENED: Turn = &["pismo-raskryto-1", "pismo-raskryto-2"];
+pub const STAMP: Turn = &["marka-chpok", "marka-chpok-2"];
+pub const GIFT: Turn = &["podarok", "podarok-2"];
+/// Предмет взят.
+pub const TAKEN: Turn = &["predmet-vzyat-1", "predmet-vzyat-2", "predmet-vzyat-3"];
+/// Не туда: предмет катится обратно.
+pub const MISS: Turn = &["neudacha-1", "neudacha-2", "neudacha-3"];
+pub const HINT: Turn = &["podskazka"];
+pub const ROUND: Turn = &["raund-1", "raund-2"];
+pub const BUSH: Turn = &["kust-1", "kust-2", "kust-3"];
+pub const GRASSHOPPER: Turn = &["kuznechik-1", "kuznechik-2"];
+pub const NUT: Turn = &[
+    "oreh-v-korzinku-1",
+    "oreh-v-korzinku-2",
+    "oreh-v-korzinku-3",
+];
+pub const GEAR: Turn = &["shesterenka-1", "shesterenka-2"];
+/// Собранный механизм сделал пол-оборота.
+pub const MECHANISM: Turn = &["mehanizm"];
+pub const FOUNTAIN_FIXED: Turn = &["fontan"];
+pub const CAROUSEL_FIXED: Turn = &["karusel-pochinena"];
+pub const CLOCK_FIXED: Turn = &["chasy"];
+pub const YUM: Turn = &["nyam-1", "nyam-2", "nyam-3"];
 
 /// Все короткие звуки, которые может назвать ядро.
 pub fn effects() -> Vec<&'static str> {
-    let mut all = vec![PIGEON_NOTE, YAWN, DOOR];
-    all.extend(CART);
-    all.extend(BIRD);
-    all.extend(BELL);
-    all.extend(FOUNTAIN);
+    let turns = [
+        CART,
+        BIRD,
+        BELL,
+        FOUNTAIN,
+        LETTERS_SHOWN,
+        LETTER_TAKEN,
+        NOT_NOW,
+        LETTER_OPENED,
+        STAMP,
+        GIFT,
+        TAKEN,
+        MISS,
+        HINT,
+        ROUND,
+        BUSH,
+        GRASSHOPPER,
+        NUT,
+        GEAR,
+        MECHANISM,
+        FOUNTAIN_FIXED,
+        CAROUSEL_FIXED,
+        CLOCK_FIXED,
+        YUM,
+    ];
+    let mut all = vec![PIGEON_NOTE, YAWN];
+    all.extend(turns.into_iter().flatten());
     all.extend(Resident::ALL.map(Resident::note));
     all
 }

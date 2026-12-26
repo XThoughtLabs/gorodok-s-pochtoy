@@ -7,8 +7,10 @@
 #![forbid(unsafe_code)]
 
 pub mod content;
+pub mod day;
 pub mod game;
 pub mod lines;
 pub mod save;
 pub mod speech;
+pub mod tasks;
 pub mod town;

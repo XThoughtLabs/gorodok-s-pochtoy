@@ -1,5 +1,6 @@
 //! Движение тележки по пути и ответы предметов на нажатие: только расчёт.
 
+use contract::TargetId;
 use gorodok_core::game::{facing, Actor, Cart, Op};
 use gorodok_core::town::Point;
 use std::collections::HashMap;
@@ -73,6 +74,85 @@ pub fn reaction_seconds(who: Actor) -> f32 {
         Actor::Bird => 1.2,
         Actor::Bell => 2.6,
         Actor::Pigeon | Actor::Resident(_) => 1.5,
+        Actor::Letter(_) => LETTER_FLIGHT,
+        Actor::Envelopes => 0.7,
+        Actor::Stamp(_) => STAMP_SHOWN + STAMP_FLIGHT,
+        Actor::Gift(_) => 2.2,
+        Actor::Thing(_) => 0.8,
+        Actor::Round => 2.0,
+    }
+}
+
+/// Сколько конверт летит в тележку.
+pub const LETTER_FLIGHT: f32 = 0.8;
+/// Сколько марку видно крупно и сколько она потом летит.
+const STAMP_SHOWN: f32 = 1.7;
+const STAMP_FLIGHT: f32 = 0.9;
+
+/// Плавный ход от нуля до единицы: разгон и торможение.
+pub fn ease(part: f32) -> f32 {
+    let t = part.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Появление: предмет вырастает чуть больше своего размера и садится на место.
+pub fn pop(part: f32) -> f32 {
+    let t = part.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.7 * t * t * t + 1.7 * t * t
+}
+
+/// Какая часть полёта марки пройдена: ноль, пока её показывают крупно.
+pub fn stamp_flight(age: f32) -> f32 {
+    ease((age - STAMP_SHOWN) / STAMP_FLIGHT)
+}
+
+/// Место предмета задания: середина и размер в долях обычного.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rest {
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+}
+
+/// Предметы задания едут на свои места, а не прыгают туда. Взятый едет за пальцем.
+#[derive(Default)]
+pub struct Slides {
+    deal: u32,
+    at: HashMap<u32, Rest>,
+}
+
+/// Какую долю оставшегося пути предмет проходит за шаг.
+const SLIDE: f32 = 0.16;
+
+impl Slides {
+    /// Шаг. `rests` говорит, где предметам место, `deal` меняется с каждой раздачей:
+    /// тогда прежние предметы забыты, а новые вырастают на своих местах.
+    pub fn step(
+        &mut self,
+        deal: u32,
+        rests: &[(TargetId, Rest)],
+        drag: Option<(TargetId, (f32, f32))>,
+    ) {
+        if self.deal != deal {
+            self.deal = deal;
+            self.at.clear();
+        }
+        for &(id, goal) in rests {
+            let now = self.at.entry(id.0).or_insert(Rest { size: 0.0, ..goal });
+            let toward = |a: f32, b: f32| a + (b - a) * SLIDE;
+            *now = match drag.filter(|d| d.0 == id) {
+                Some((_, (x, y))) => Rest { x, y, size: 1.1 },
+                None => Rest {
+                    x: toward(now.x, goal.x),
+                    y: toward(now.y, goal.y),
+                    size: toward(now.size, goal.size),
+                },
+            };
+        }
+    }
+
+    pub fn at(&self, id: TargetId) -> Option<Rest> {
+        self.at.get(&id.0).copied()
     }
 }
 
@@ -163,6 +243,42 @@ mod tests {
         assert_eq!(r.age(Actor::Bell, 8.0), None);
         r.start(Actor::Bell, 8.0);
         assert_eq!(r.age(Actor::Bell, 8.0), Some(0.0));
+    }
+
+    #[test]
+    fn thing_slides_to_its_place_and_follows_the_finger() {
+        let id = TargetId(100);
+        let rest = |x| Rest {
+            x,
+            y: 5.0,
+            size: 1.0,
+        };
+        let mut s = Slides::default();
+        for _ in 0..90 {
+            s.step(1, &[(id, rest(10.0))], None);
+        }
+        s.step(1, &[(id, rest(500.0))], None);
+        let on_way = s.at(id).unwrap().x;
+        assert!(on_way > 10.0 && on_way < 200.0, "не прыгает: {on_way}");
+        s.step(1, &[(id, rest(500.0))], Some((id, (300.0, 40.0))));
+        assert_eq!(s.at(id).map(|r| (r.x, r.y)), Some((300.0, 40.0)));
+        for _ in 0..90 {
+            s.step(1, &[(id, rest(500.0))], None);
+        }
+        let end = s.at(id).unwrap();
+        assert!((end.x - 500.0).abs() < 0.5 && (end.size - 1.0).abs() < 0.01);
+        // Новая раздача: предмет вырастает сразу на своём месте.
+        s.step(2, &[(id, rest(800.0))], None);
+        let new = s.at(id).unwrap();
+        assert!(new.x == 800.0 && new.size < 0.5);
+    }
+
+    #[test]
+    fn stamp_is_shown_and_then_flies_away() {
+        assert_eq!(stamp_flight(0.5), 0.0);
+        assert_eq!(stamp_flight(3.0), 1.0);
+        assert!((pop(1.0) - 1.0).abs() < 1e-6 && pop(0.0).abs() < 1e-5);
+        assert!(pop(0.7) > 1.0);
     }
 
     #[test]

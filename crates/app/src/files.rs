@@ -184,7 +184,7 @@ impl<D: Disk> Store<D> {
         self.disk.sync_dir(&self.dir)?;
         let expected = Slot::Good {
             record,
-            snapshot: *snapshot,
+            snapshot: snapshot.clone(),
         };
         if self.slots[place] == expected {
             Ok(())
@@ -197,7 +197,7 @@ impl<D: Disk> Store<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gorodok_core::content::Resident;
+    use gorodok_core::day::Life;
 
     fn temp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gorodok-files-{}-{name}", std::process::id()));
@@ -207,10 +207,10 @@ mod tests {
 
     fn snap(n: u32) -> Snapshot {
         Snapshot {
-            house: Some(Resident::Kot),
             cart_x: n as f32,
             cart_y: 700.0,
             cart_left: n.is_multiple_of(2),
+            life: Life::default(),
         }
     }
 

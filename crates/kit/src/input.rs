@@ -3,9 +3,10 @@
 //! Касания и мышь идут раздельно: подмена касаний мышью выключена, иначе одно
 //! касание пришло бы дважды. Точки отдаются в тех же единицах, что и размер экрана.
 
-use crate::gesture::{RawInput, MOUSE};
+use crate::gesture::{is_mouse, PointerId, RawInput, MOUSE};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::{self, EventHandler, MouseButton, TouchPhase};
+use std::collections::HashMap;
 
 /// Все кнопки мыши равны, но у каждой свой номер указателя: подъём правой кнопки
 /// не завершает жест левой, а вторая кнопка во время жеста не учитывается.
@@ -28,13 +29,21 @@ pub struct Input {
 struct Collector {
     events: Vec<RawInput>,
     dpi: f32,
+    /// Где сейчас мышь и каждый палец на экране.
+    mouse: (f32, f32),
+    fingers: HashMap<PointerId, (f32, f32)>,
 }
 
 impl EventHandler for Collector {
     fn update(&mut self) {}
     fn draw(&mut self) {}
 
+    fn mouse_motion_event(&mut self, x: f32, y: f32) {
+        self.mouse = (x / self.dpi, y / self.dpi);
+    }
+
     fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.mouse = (x / self.dpi, y / self.dpi);
         self.events.push(RawInput::Down {
             pointer: mouse_pointer(button),
             x: x / self.dpi,
@@ -52,6 +61,10 @@ impl EventHandler for Collector {
 
     fn touch_event(&mut self, phase: TouchPhase, id: u64, x: f32, y: f32) {
         let (x, y) = (x / self.dpi, y / self.dpi);
+        match phase {
+            TouchPhase::Started | TouchPhase::Moved => self.fingers.insert(id, (x, y)),
+            TouchPhase::Ended | TouchPhase::Cancelled => self.fingers.remove(&id),
+        };
         match phase {
             TouchPhase::Started => self.events.push(RawInput::Down { pointer: id, x, y }),
             TouchPhase::Ended => self.events.push(RawInput::Up { pointer: id, x, y }),
@@ -84,6 +97,15 @@ impl Input {
         self.collector.dpi = if dpi > 0.0 { dpi } else { 1.0 };
         repeat_all_miniquad_input(&mut self.collector, self.subscriber);
         std::mem::take(&mut self.collector.events)
+    }
+
+    /// Где сейчас палец или мышь: точка экрана. Нужна, чтобы взятый предмет ехал за рукой.
+    pub fn position(&self, pointer: PointerId) -> Option<(f32, f32)> {
+        if is_mouse(pointer) {
+            Some(self.collector.mouse)
+        } else {
+            self.collector.fingers.get(&pointer).copied()
+        }
     }
 }
 

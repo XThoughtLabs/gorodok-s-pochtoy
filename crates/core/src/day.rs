@@ -1,0 +1,554 @@
+//! Игровой день и то, что остаётся навсегда (разделы 10 и 17 архитектуры).
+//!
+//! Здесь только правила: кому сегодня письма, сколько игр сыграно, что будет после
+//! награды. Когда что произошло, решает [`crate::game`].
+
+use crate::content::Resident;
+use crate::tasks::{self, ROUNDS};
+use contract::rng::Xorshift32;
+use contract::Rng;
+use serde::{Deserialize, Serialize};
+
+/// После стольких завершённых игр наступает вечер.
+pub const GAMES_A_DAY: u8 = 3;
+/// Конвертов на площади не больше.
+pub const MAX_ENVELOPES: usize = 3;
+/// Больше подарков от одного жителя на площадь не помещается.
+pub const MAX_GIFTS: u8 = 2;
+
+/// Чем занят день.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    /// Голубь ещё не поздоровался и писем не показал.
+    #[default]
+    Morning,
+    /// Конверты на площади, можно выбрать любой.
+    Choosing,
+    /// Письмо в тележке, едем к этому жителю.
+    Road(Resident),
+    /// Писем на сегодня больше нет.
+    Free,
+    Evening,
+    Night,
+}
+
+/// Начатое задание. После перезапуска раунд начинается заново с теми же данными.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub who: Resident,
+    pub letter: bool,
+    pub round: u8,
+    pub seed: u32,
+}
+
+/// Награда, которую ещё не показали на площади. Всё, что она даёт, уже начислено.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reward {
+    pub who: Resident,
+    pub letter: bool,
+    /// На площади появится новый подарок.
+    pub gift: bool,
+    pub next: Phase,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Day {
+    /// Дата этого дня: номер дня по местному времени. `None`, если часов ещё не видели.
+    pub date: Option<i32>,
+    pub phase: Phase,
+    /// Показанные конверты.
+    pub letters: Vec<Resident>,
+    /// Кому сегодня письмо уже доставлено.
+    pub delivered: Vec<Resident>,
+    /// Завершённых за день игр.
+    pub games: u8,
+    pub task: Option<Started>,
+    pub reward: Option<Reward>,
+}
+
+/// Ступень сложности одной игры.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Level {
+    pub step: u8,
+    /// Сколько заданий подряд пройдено без подсказок после промахов.
+    pub clean: u8,
+}
+
+/// То, что остаётся навсегда. Списки идут по порядку жителей [`Resident::ALL`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keep {
+    /// Состояние генератора жребия; ноль, пока игру не запускали.
+    pub rng: u32,
+    pub stamps: [u16; 6],
+    pub gifts: [u8; 6],
+    pub levels: [Level; 6],
+    /// Сколько вещей Ёж уже починил: он чинит их по кругу.
+    pub repairs: u8,
+    /// Первый день позади: писем столько, сколько задал родитель, рука только подсказывает.
+    pub first_day_over: bool,
+    /// Сколько дней уже сыграно: с этого варианта каждая фраза начинает новый запуск.
+    pub days: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Писем в день: от одного до трёх.
+    pub letters: u8,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { letters: 3 }
+    }
+}
+
+/// День, накопленное и настройки: всё, что решает, чем игра занята.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Life {
+    pub day: Day,
+    pub keep: Keep,
+    pub settings: Settings,
+}
+
+/// Кому вообще бывают письма: все, кроме ленивца, он днём спит.
+fn takes_letters(r: Resident) -> bool {
+    r.at_home_by_day() && has_game(r)
+}
+
+/// Есть ли у жителя игра, которую можно пройти.
+pub fn has_game(r: Resident) -> bool {
+    tasks::steps_of(r) > 0
+}
+
+impl Life {
+    /// Приводит прочитанное сохранение к виду, который могла записать сама игра.
+    pub fn tidy(mut self, seed: u32) -> Life {
+        if self.keep.rng == 0 {
+            self.keep.rng = Xorshift32::new(seed).state();
+        }
+        self.settings.letters = self.settings.letters.clamp(1, 3);
+        for r in Resident::ALL {
+            let i = r.index();
+            self.keep.gifts[i] = self.keep.gifts[i].min(MAX_GIFTS);
+            let level = &mut self.keep.levels[i];
+            level.step = level.step.min(tasks::steps_of(r).saturating_sub(1));
+            level.clean = level.clean.min(1);
+        }
+        let day = &mut self.day;
+        let mut seen = Vec::new();
+        for list in [&mut day.delivered, &mut day.letters] {
+            list.retain(|r| {
+                let fresh = takes_letters(*r) && !seen.contains(r);
+                seen.push(*r);
+                fresh
+            });
+        }
+        day.letters.truncate(MAX_ENVELOPES);
+        day.games = day.games.min(GAMES_A_DAY);
+        let known = |r: Resident, letters: &[Resident]| letters.contains(&r);
+        if let Phase::Road(r) = day.phase {
+            if !known(r, &day.letters) {
+                day.phase = Phase::Choosing;
+            }
+        }
+        if day.phase == Phase::Choosing && day.letters.is_empty() {
+            day.phase = Phase::Free;
+        }
+        day.task = day
+            .task
+            .filter(|t| has_game(t.who) && (!t.letter || day.phase == Phase::Road(t.who)));
+        if let Some(t) = &mut day.task {
+            t.round = t.round.min(ROUNDS - 1);
+        }
+        self
+    }
+
+    fn random(&mut self, below: usize) -> usize {
+        let mut rng = Xorshift32::new(self.keep.rng);
+        let n = rng.below(below as u32) as usize;
+        self.keep.rng = rng.state();
+        n
+    }
+
+    /// Пришла ли дата позже сохранённой. Часы, переведённые назад, ничего не меняют.
+    pub fn is_new_date(&self, today: Option<i32>) -> bool {
+        match (today, self.day.date) {
+            (Some(t), Some(d)) => t > d,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
+    /// Наступает утро: прежний день закрыт, всё начатое в нём отменено.
+    pub fn morning(&mut self, today: Option<i32>) {
+        if self.day.games > 0 {
+            self.keep.first_day_over = true;
+            self.keep.days = self.keep.days.saturating_add(1);
+        }
+        self.day = Day {
+            date: today.or(self.day.date),
+            ..Day::default()
+        };
+    }
+
+    /// Сколько писем сегодня можно доставить.
+    pub fn norm(&self) -> usize {
+        if self.keep.first_day_over {
+            self.settings.letters as usize
+        } else {
+            1
+        }
+    }
+
+    /// Самый первый день: рука показывает, куда нажать.
+    pub fn first_day(&self) -> bool {
+        !self.keep.first_day_over
+    }
+
+    /// Кому письмо ещё можно привезти.
+    fn waiting(&self) -> Vec<Resident> {
+        let day = &self.day;
+        Resident::ALL
+            .into_iter()
+            .filter(|r| takes_letters(*r) && !day.delivered.contains(r))
+            .collect()
+    }
+
+    fn letters_left(&self) -> bool {
+        self.day.delivered.len() < self.norm() && !self.waiting().is_empty()
+    }
+
+    /// Дополняет набор конвертов: прежние остаются, недостающие тянутся жребием. В первый
+    /// день письмо одно.
+    fn deal_letters(&mut self) {
+        let most = if self.first_day() { 1 } else { MAX_ENVELOPES };
+        loop {
+            let mut others = self.waiting();
+            others.retain(|r| !self.day.letters.contains(r));
+            if self.day.letters.len() >= most || others.is_empty() {
+                return;
+            }
+            let next = others[self.random(others.len())];
+            self.day.letters.push(next);
+        }
+    }
+
+    /// Голубь показывает письма.
+    pub fn show_letters(&mut self) {
+        self.deal_letters();
+        self.day.phase = if self.day.letters.is_empty() {
+            Phase::Free
+        } else {
+            Phase::Choosing
+        };
+    }
+
+    /// Выбран конверт. `false`, если такого нет или сейчас не время.
+    pub fn choose(&mut self, r: Resident) -> bool {
+        let ok = self.day.phase == Phase::Choosing && self.day.letters.contains(&r);
+        if ok {
+            self.day.phase = Phase::Road(r);
+        }
+        ok
+    }
+
+    /// Дом открыт: начинается задание, новое или прерванное. `None`, если у хозяина
+    /// задания нет.
+    pub fn enter(&mut self, r: Resident) -> Option<Started> {
+        if let Some(t) = self.day.task.filter(|t| t.who == r) {
+            return Some(t);
+        }
+        self.day.task = None;
+        if has_game(r) {
+            let mut rng = Xorshift32::new(self.keep.rng);
+            let seed = rng.next_u32();
+            self.keep.rng = rng.state();
+            self.day.task = Some(Started {
+                who: r,
+                letter: self.day.phase == Phase::Road(r),
+                round: 0,
+                seed,
+            });
+        }
+        self.day.task
+    }
+
+    /// Уехали до конца задания: день остаётся в том же состоянии.
+    pub fn leave(&mut self) {
+        self.day.task = None;
+    }
+
+    /// Задание пройдено. Всё, что за него положено, начисляется здесь и один раз, потому
+    /// и попадает в одну запись.
+    pub fn finish(&mut self, hints_after_misses: u32) -> Option<Reward> {
+        let task = self.day.task.take()?;
+        let i = task.who.index();
+        self.day.games = (self.day.games + 1).min(GAMES_A_DAY);
+        self.grade(task.who, hints_after_misses);
+        if task.who == Resident::Yozh {
+            self.keep.repairs = self.keep.repairs.wrapping_add(1);
+        }
+        let mut gift = false;
+        if task.letter {
+            self.day.letters.retain(|r| *r != task.who);
+            self.day.delivered.push(task.who);
+            self.keep.stamps[i] = self.keep.stamps[i].saturating_add(1);
+            gift = self.keep.gifts[i] < MAX_GIFTS;
+            self.keep.gifts[i] += gift as u8;
+        }
+        let next = if self.day.games >= GAMES_A_DAY {
+            Phase::Evening
+        } else if self.letters_left() {
+            self.deal_letters();
+            Phase::Choosing
+        } else {
+            Phase::Free
+        };
+        let reward = Reward {
+            who: task.who,
+            letter: task.letter,
+            gift,
+            next,
+        };
+        self.day.reward = Some(reward);
+        Some(reward)
+    }
+
+    /// Ступень растёт после двух заданий подряд без подсказок после промахов и падает
+    /// после двух таких подсказок в одном задании.
+    fn grade(&mut self, who: Resident, hints: u32) {
+        let top = tasks::steps_of(who).saturating_sub(1);
+        let level = &mut self.keep.levels[who.index()];
+        match hints {
+            0 => level.clean += 1,
+            1 => level.clean = 0,
+            _ => {
+                level.clean = 0;
+                level.step = level.step.saturating_sub(1);
+            }
+        }
+        if level.clean == 2 {
+            level.clean = 0;
+            level.step = (level.step + 1).min(top);
+        }
+    }
+
+    /// Награда показана на площади: день идёт дальше.
+    pub fn reward_shown(&mut self) -> Option<Reward> {
+        let reward = self.day.reward.take()?;
+        self.day.phase = reward.next;
+        Some(reward)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOBODY_LEFT: usize = 99;
+
+    fn life(norm: u8) -> Life {
+        let mut l = Life::default();
+        l.keep.first_day_over = true;
+        l.settings.letters = norm;
+        l = l.tidy(20261226);
+        l.show_letters();
+        l
+    }
+
+    /// Проходит игру в доме и показывает награду.
+    fn play(l: &mut Life, r: Resident, hints: u32) -> Reward {
+        l.enter(r).expect("есть задание");
+        l.finish(hints).expect("есть награда");
+        l.reward_shown().expect("ещё не показана")
+    }
+
+    fn deliver(l: &mut Life) -> Reward {
+        let to = l.day.letters[0];
+        assert!(l.choose(to));
+        play(l, to, 0)
+    }
+
+    #[test]
+    fn letters_come_up_to_the_norm_then_free_play_then_evening() {
+        for norm in 1..=3 {
+            let mut l = life(norm);
+            for n in 1..=3 {
+                let r = if n <= norm {
+                    assert_eq!(l.day.phase, Phase::Choosing, "норма {norm}, игра {n}");
+                    assert_eq!(l.day.letters.len(), MAX_ENVELOPES.min(5 - n as usize));
+                    deliver(&mut l)
+                } else {
+                    assert_eq!(l.day.phase, Phase::Free);
+                    play(&mut l, Resident::Kot, 0)
+                };
+                assert_eq!(r.letter, n <= norm);
+            }
+            assert_eq!(l.day.phase, Phase::Evening);
+            assert_eq!(l.day.delivered.len(), norm as usize);
+        }
+    }
+
+    #[test]
+    fn three_games_without_letters_bring_the_evening_too() {
+        let mut l = life(3);
+        let before = l.day.letters.clone();
+        for n in 1..=3 {
+            let r = play(&mut l, Resident::Yozh, 0);
+            assert!(!r.letter && !r.gift);
+            assert_eq!(l.day.letters, before, "конверты ждут");
+            let want = if n < 3 {
+                Phase::Choosing
+            } else {
+                Phase::Evening
+            };
+            assert_eq!(l.day.phase, want);
+        }
+        assert_eq!(l.keep.stamps, [0; 6]);
+    }
+
+    #[test]
+    fn first_day_brings_one_letter() {
+        let mut l = Life::default().tidy(5);
+        l.show_letters();
+        assert_eq!(l.day.letters.len(), 1);
+        deliver(&mut l);
+        assert_eq!(l.day.phase, Phase::Free);
+        l.morning(Some(10));
+        assert!(!l.first_day());
+        assert_eq!(l.day.date, Some(10));
+        l.show_letters();
+        assert_eq!(l.day.letters.len(), MAX_ENVELOPES);
+    }
+
+    #[test]
+    fn day_without_a_finished_game_is_still_the_first_one() {
+        let mut l = Life::default().tidy(5);
+        l.show_letters();
+        l.enter(Resident::Kot);
+        l.morning(Some(10));
+        assert!(l.first_day());
+        assert_eq!(l.day.task, None);
+    }
+
+    #[test]
+    fn letters_never_go_twice_a_day_and_new_ones_join_the_old() {
+        let mut l = life(3);
+        let first = l.day.letters.clone();
+        let done = first[0];
+        deliver(&mut l);
+        assert!(!l.day.letters.contains(&done));
+        assert_eq!(l.day.letters[..2], first[1..]);
+        deliver(&mut l);
+        let mut all = [l.day.letters.clone(), l.day.delivered.clone()].concat();
+        let count = all.len();
+        all.sort_by_key(|r| r.index());
+        all.dedup();
+        assert_eq!(all.len(), count);
+        assert!(!all.contains(&Resident::Lenivets));
+    }
+
+    #[test]
+    fn stamp_and_gift_come_only_with_a_letter_and_gifts_end() {
+        let mut l = life(3);
+        for n in 1..=4u8 {
+            l.day = Day {
+                letters: vec![Resident::Enot],
+                phase: Phase::Choosing,
+                ..Day::default()
+            };
+            let r = deliver(&mut l);
+            assert_eq!(l.keep.stamps[Resident::Enot.index()], n as u16);
+            assert_eq!(r.gift, n <= MAX_GIFTS);
+            assert_eq!(l.keep.gifts[Resident::Enot.index()], n.min(MAX_GIFTS));
+        }
+    }
+
+    #[test]
+    fn difficulty_grows_after_two_clean_games_and_falls_after_two_hints() {
+        let mut l = life(1);
+        let step = |l: &mut Life, hints| {
+            l.day.phase = Phase::Free;
+            play(l, Resident::Kot, hints);
+            l.keep.levels[Resident::Kot.index()].step
+        };
+        assert_eq!([step(&mut l, 0), step(&mut l, 0)], [0, 1]);
+        // Одна подсказка ступень не роняет, но счёт начинается заново.
+        assert_eq!(
+            [step(&mut l, 0), step(&mut l, 1), step(&mut l, 0)],
+            [1, 1, 1]
+        );
+        assert_eq!(step(&mut l, 0), 2);
+        assert_eq!(
+            [step(&mut l, 2), step(&mut l, 5), step(&mut l, 9)],
+            [1, 0, 0]
+        );
+        for _ in 0..20 {
+            step(&mut l, 0);
+        }
+        assert_eq!(l.keep.levels[Resident::Kot.index()].step, 3, "выше нет");
+    }
+
+    #[test]
+    fn unfinished_task_returns_the_day_to_where_it_was() {
+        let mut l = life(2);
+        let to = l.day.letters[1];
+        l.choose(to);
+        let before = l.day.clone();
+        let t = l.enter(to).unwrap();
+        assert!(t.letter);
+        assert_eq!(l.enter(to), Some(t), "повторный вход ничего не меняет");
+        l.leave();
+        assert_eq!(l.day, before);
+    }
+
+    #[test]
+    fn clock_moved_back_does_not_change_the_day() {
+        let mut l = life(1);
+        l.morning(Some(100));
+        assert!(!l.is_new_date(Some(100)));
+        assert!(!l.is_new_date(Some(99)));
+        assert!(!l.is_new_date(None));
+        assert!(l.is_new_date(Some(101)));
+    }
+
+    #[test]
+    fn broken_save_becomes_a_legal_day() {
+        let l = Life {
+            day: Day {
+                phase: Phase::Road(Resident::Kot),
+                letters: vec![Resident::Lenivets, Resident::Enot, Resident::Enot],
+                delivered: vec![Resident::Yozh, Resident::Yozh],
+                games: 200,
+                task: Some(Started {
+                    who: Resident::Kot,
+                    letter: true,
+                    round: 77,
+                    seed: 0,
+                }),
+                ..Day::default()
+            },
+            keep: Keep {
+                gifts: [9; 6],
+                levels: [Level { step: 9, clean: 9 }; 6],
+                ..Keep::default()
+            },
+            settings: Settings { letters: 0 },
+        }
+        .tidy(0);
+        assert_eq!(l.day.letters, [Resident::Enot]);
+        assert_eq!(l.day.delivered, [Resident::Yozh]);
+        assert_eq!(l.day.phase, Phase::Choosing);
+        assert_eq!(l.day.task, None);
+        assert_eq!(l.settings.letters, 1);
+        assert_ne!(l.keep.rng, 0);
+        assert_eq!(l.clone().tidy(7), l, "второй раз править нечего");
+        assert!(l.keep.gifts.iter().all(|g| *g <= MAX_GIFTS));
+        assert!(l.waiting().len() < NOBODY_LEFT);
+    }
+}

@@ -30,8 +30,12 @@ const MOUSE_BUTTONS: u64 = 4;
 
 /// Один ли это указатель: тот же палец или та же мышь, хотя бы и другой кнопкой.
 fn same_hand(a: PointerId, b: PointerId) -> bool {
-    let mouse = |p: PointerId| p > MOUSE - MOUSE_BUTTONS;
-    a == b || (mouse(a) && mouse(b))
+    a == b || (is_mouse(a) && is_mouse(b))
+}
+
+/// Мышь ли это, любой своей кнопкой.
+pub fn is_mouse(p: PointerId) -> bool {
+    p > MOUSE - MOUSE_BUTTONS
 }
 
 /// Сырое событие ввода в точках экрана. Его отдаёт модуль `input`.
@@ -106,6 +110,11 @@ impl Gestures {
     /// Идёт ли сейчас жест.
     pub fn busy(&self) -> bool {
         self.owner.is_some()
+    }
+
+    /// Палец, который держит жест.
+    pub fn holder(&self) -> Option<PointerId> {
+        self.owner.map(|o| o.pointer)
     }
 
     fn debounced(&self, t: &Target, step: u64) -> bool {

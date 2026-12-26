@@ -1,0 +1,168 @@
+//! Площадь: утро, конверты, дорога с письмом, гулянье.
+
+use super::*;
+
+/// Нажатия на одного героя подряд: кто, сколько, когда было последнее.
+type Pokes = Option<(Speaker, u32, u64)>;
+
+impl Game {
+    /// Площадь видно: показать награду, начать утро или напомнить, на чём остановились.
+    pub(super) fn square_opened(&mut self, out: &mut Vec<Command>) {
+        let reward = self.life.reward_shown();
+        if self.life.is_new_date(self.today) {
+            self.life.morning(self.today);
+        }
+        let first = !std::mem::replace(&mut self.greeted, true) && self.continued;
+        let mut told = false;
+        if let Some(r) = reward.filter(|r| r.letter) {
+            // Игру закрыли раньше, чем марка прозвучала в доме: показываем её здесь.
+            if !self.stamp_told {
+                self.then_show("golub-marka", Cue::Stamp(r.who));
+            }
+            if r.gift {
+                self.then_show("golub-podarok", Cue::Gift(r.who));
+            }
+            told = true;
+        }
+        match self.life.day.phase {
+            Phase::Morning => self.good_morning(out),
+            _ if first && !told => {
+                self.say("golub-snova", None, out);
+                self.remind(true);
+            }
+            Phase::Choosing if told => {
+                self.envelopes_appear(out);
+                self.then("golub-eshchyo");
+            }
+            Phase::Free if told => self.then("golub-gulyaem"),
+            Phase::Evening if reward.is_some() => self.then("golub-vecher"),
+            _ => {}
+        }
+        self.save(out);
+    }
+
+    fn good_morning(&mut self, out: &mut Vec<Command>) {
+        self.life.show_letters();
+        self.envelopes_appear(out);
+        self.say("golub-utro", None, out);
+        self.then("golub-pisma");
+    }
+
+    fn envelopes_appear(&mut self, out: &mut Vec<Command>) {
+        out.push(Command::React(Actor::Envelopes));
+        self.sound(content::LETTERS_SHOWN, out);
+    }
+
+    /// Дата сменилась, пока игра была открыта: день закрывается при ближайшем нажатии.
+    pub(super) fn day_is_over(&mut self, out: &mut Vec<Command>) -> bool {
+        if !self.life.is_new_date(self.today) {
+            return false;
+        }
+        self.life.morning(self.today);
+        self.good_morning(out);
+        self.save(out);
+        true
+    }
+
+    /// Что голубь скажет, когда долго тихо.
+    pub(super) fn square_reminder(&mut self, out: &mut Vec<Command>) {
+        self.sound(content::HINT, out);
+        self.remind(false);
+    }
+
+    /// Напоминает, что делать дальше. После перезапуска ещё и называет адресата.
+    fn remind(&mut self, after_start: bool) {
+        self.pointing = !after_start;
+        match self.life.day.phase {
+            Phase::Morning | Phase::Night => {}
+            Phase::Choosing => self.then("golub-zhdyom-pismo"),
+            Phase::Road(r) if after_start => self.then(&format!("golub-komu-{}", r.code())),
+            Phase::Road(_) => self.then("golub-zhdyom-doroga"),
+            Phase::Free => self.then("golub-zhdyom-gulyaem"),
+            Phase::Evening => self.then("golub-vecher"),
+        }
+    }
+
+    pub(super) fn square_hint(&self) -> Option<TargetId> {
+        let day = &self.life.day;
+        // В первый день рука показывает сразу, без ожидания.
+        let now = self.pointing || self.life.first_day();
+        match day.phase {
+            Phase::Choosing if now => day.letters.first().map(|r| town::letter_target(*r)),
+            Phase::Road(r) if now => Some(town::house_target(r)),
+            Phase::Evening if now => Some(town::house_target(Resident::Lenivets)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn act_on_square(&mut self, id: TargetId, before: Pokes, out: &mut Vec<Command>) {
+        if self.day_is_over(out) {
+            return;
+        }
+        let toy = match id {
+            town::FOUNTAIN => Some((Actor::Fountain, content::FOUNTAIN)),
+            town::TREE => Some((Actor::Bird, content::BIRD)),
+            town::BELL => Some((Actor::Bell, content::BELL)),
+            _ => None,
+        };
+        if let Some((actor, sounds)) = toy {
+            out.push(Command::React(actor));
+            self.sound(sounds, out);
+        } else if id == town::POST {
+            self.pokes = before;
+            let words = (self.life.day.phase == Phase::Free).then_some("golub-pochta");
+            self.poke(Speaker::Pigeon, content::PIGEON_NOTE, words, out);
+        } else if let Some(r) = town::letter_of(id) {
+            self.take_letter(r, out);
+        } else if let Some(r) = town::house_of(id) {
+            self.go_to_house(r, before, out);
+        }
+    }
+
+    fn take_letter(&mut self, r: Resident, out: &mut Vec<Command>) {
+        if !self.life.choose(r) {
+            return;
+        }
+        out.push(Command::React(Actor::Letter(r)));
+        self.sound(content::LETTER_TAKEN, out);
+        self.say(&format!("golub-komu-{}", r.code()), None, out);
+        self.save(out);
+    }
+
+    fn go_to_house(&mut self, r: Resident, before: Pokes, out: &mut Vec<Command>) {
+        if !r.at_home_by_day() {
+            // Днём ленивец дремлет, тележка к нему не едет.
+            self.pokes = before;
+            let who = Speaker::Resident(r);
+            self.poke(who, content::YAWN, Some("lenivets-dnyom"), out);
+        } else if self.entering == Some(r) {
+            // Второе нажатие: ждать, пока голубь договорит, не нужно.
+            self.open(Scene::House(r), out);
+        } else {
+            out.push(Command::React(Actor::Resident(r)));
+            out.push(Command::Sound(r.note()));
+            self.drive(town::house_stop(r), Some(r), out);
+        }
+    }
+
+    /// Тележка приехала: на свободное место или к дому.
+    pub(super) fn arrived(&mut self, house: Option<Resident>, out: &mut Vec<Command>) {
+        let Some(r) = house else {
+            self.save(out);
+            return;
+        };
+        match self.life.day.phase {
+            Phase::Road(to) if to != r => {
+                // Письмо другому: хозяин не открывает, а подсказывает.
+                out.push(Command::React(Actor::Resident(r)));
+                self.sound(content::NOT_NOW, out);
+                self.say(&format!("{}-ne-mne", r.code()), None, out);
+                self.save(out);
+            }
+            _ => {
+                self.entering = Some(r);
+                self.say("golub-priehali", None, out);
+            }
+        }
+    }
+}

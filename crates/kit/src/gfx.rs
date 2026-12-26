@@ -30,6 +30,13 @@ impl PuppetSprite {
         while !loading.next().await? {}
         Ok(loading.finish())
     }
+
+    /// Картинка головы с этим лицом: портрет героя на конверте и на марке.
+    pub fn face(&self, face: &str) -> Option<&Texture2D> {
+        let parts = &self.puppet.data().parts;
+        let i = parts.iter().position(|p| p.face.as_deref() == Some(face))?;
+        self.textures.get(i)
+    }
 }
 
 /// Кукла, которая загружается по одной картинке: между ними сцена успевает показать кадр.
@@ -92,6 +99,8 @@ pub struct Painter {
     mesh: Mesh,
     /// Мягкое круглое пятно: дым, тени, брызги.
     spot: Texture2D,
+    /// Ровный круг с гладким краем: сглаживания у движка нет.
+    disc: Texture2D,
 }
 
 impl Painter {
@@ -104,7 +113,8 @@ impl Painter {
                 indices: vec![0, 1, 2, 0, 2, 3],
                 texture: None,
             },
-            spot: spot_texture(),
+            spot: round_texture(64, |far| 1.0 - far * far * (3.0 - 2.0 * far)),
+            disc: round_texture(128, |far| ((1.0 - far) * 40.0).min(1.0)),
         }
     }
 
@@ -191,6 +201,11 @@ impl Painter {
         let (sx, sy) = self.view.to_screen(x, y);
         let s = self.view.scale;
         draw_circle_lines(sx, sy, r * s, thickness * s, color);
+    }
+
+    /// Закрашенный круг.
+    pub fn disc(&self, x: f32, y: f32, r: f32, color: Color) {
+        self.image(&self.disc, x - r, y - r, 2.0 * r, 2.0 * r, color);
     }
 
     /// Закрашивает весь экран: занавес между сценами.
@@ -286,20 +301,19 @@ impl Painter {
     }
 }
 
-/// Белый круг, прозрачность которого плавно растёт к краю.
-fn spot_texture() -> Texture2D {
-    const N: u16 = 64;
-    let half = N as f32 / 2.0;
-    let mut bytes = Vec::with_capacity(N as usize * N as usize * 4);
-    for y in 0..N {
-        for x in 0..N {
+/// Белый круг. `cover` говорит, насколько он плотный на таком удалении от середины, в
+/// долях радиуса.
+fn round_texture(n: u16, cover: impl Fn(f32) -> f32) -> Texture2D {
+    let half = n as f32 / 2.0;
+    let mut bytes = Vec::with_capacity(n as usize * n as usize * 4);
+    for y in 0..n {
+        for x in 0..n {
             let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
             let far = (dx.hypot(dy) / half).min(1.0);
-            let a = 1.0 - far * far * (3.0 - 2.0 * far);
-            bytes.extend([255, 255, 255, (a * 255.0) as u8]);
+            bytes.extend([255, 255, 255, (cover(far) * 255.0) as u8]);
         }
     }
-    let texture = Texture2D::from_rgba8(N, N, &bytes);
+    let texture = Texture2D::from_rgba8(n, n, &bytes);
     texture.set_filter(FilterMode::Linear);
     texture
 }

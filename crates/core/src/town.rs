@@ -3,6 +3,7 @@
 //! Все числа в точках холста 1920×1080. Точка тележки это середина низа колёс.
 
 use crate::content::Resident;
+use crate::day::Phase;
 use contract::{Shape, Target, TargetId, Trigger, CANVAS_H, CANVAS_W};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +32,7 @@ pub const BELL: TargetId = TargetId(13);
 /// Свободное место площади. Стоит последним: любая другая цель важнее.
 pub const GROUND: TargetId = TargetId(99);
 const FIRST_HOUSE: u32 = 20;
+const FIRST_LETTER: u32 = 30;
 
 pub fn house_target(r: Resident) -> TargetId {
     TargetId(FIRST_HOUSE + r.index() as u32)
@@ -38,6 +40,16 @@ pub fn house_target(r: Resident) -> TargetId {
 
 pub fn house_of(id: TargetId) -> Option<Resident> {
     let i = id.0.checked_sub(FIRST_HOUSE)? as usize;
+    Resident::ALL.get(i).copied()
+}
+
+/// Конверт с письмом этому жителю.
+pub fn letter_target(r: Resident) -> TargetId {
+    TargetId(FIRST_LETTER + r.index() as u32)
+}
+
+pub fn letter_of(id: TargetId) -> Option<Resident> {
+    let i = id.0.checked_sub(FIRST_LETTER)? as usize;
     Resident::ALL.get(i).copied()
 }
 
@@ -61,31 +73,60 @@ pub fn title_targets() -> Vec<Target> {
     }]
 }
 
-/// Цели площади: дома, почта, игрушки и сама земля.
-pub fn square_targets() -> Vec<Target> {
-    vec![
+/// Размер конверта-цели и промежуток между конвертами.
+const ENVELOPE_W: i32 = 180;
+const ENVELOPE_H: i32 = 165;
+const ENVELOPES_Y: i32 = 365;
+
+/// Цели площади: дома, почта, игрушки и сама земля. Пока письмо не выбрано, перед почтой
+/// висят конверты; пока оно в тележке, почта молчит.
+pub fn square_targets(phase: Phase, letters: &[Resident]) -> Vec<Target> {
+    let mut all = Vec::new();
+    match phase {
+        Phase::Choosing => {
+            const MIDDLE: i32 = 970;
+            const APART: i32 = ENVELOPE_W + 40;
+            let count = letters.len() as i32;
+            all.extend(letters.iter().enumerate().map(|(i, &r)| {
+                let cx = MIDDLE + APART * (2 * i as i32 + 1 - count) / 2;
+                let x = cx - ENVELOPE_W / 2;
+                rect(letter_target(r), x, ENVELOPES_Y, ENVELOPE_W, ENVELOPE_H)
+            }));
+        }
+        Phase::Road(_) => {}
+        _ => all.push(rect(POST, 700, 370, 360, 320)),
+    }
+    all.extend([
         rect(house_target(Resident::Enot), 300, 40, 280, 285),
         rect(house_target(Resident::Belka), 820, 40, 280, 285),
         rect(house_target(Resident::Yozh), 1340, 40, 280, 285),
         rect(house_target(Resident::Kot), 300, 770, 280, 290),
         rect(house_target(Resident::Drakonchik), 820, 770, 280, 290),
         rect(house_target(Resident::Lenivets), 1340, 770, 280, 290),
-        rect(POST, 700, 370, 360, 320),
         rect(FOUNTAIN, 620, 90, 160, 180),
         rect(TREE, 1140, 80, 160, 190),
         rect(BELL, 620, 810, 160, 180),
         // Земля на весь холст, а не до безопасной области: дорога видна и по краям, и
         // нажатие на неё не должно оставаться без ответа.
         rect(GROUND, 0, 0, CANVAS_W, CANVAS_H),
-    ]
+    ]);
+    all
 }
 
-/// Цели комнаты: хозяин и дверь обратно на площадь.
-pub fn room_targets() -> Vec<Target> {
-    vec![
-        rect(DOOR, 270, 620, 240, 380),
-        rect(HOST, 860, 480, 440, 540),
-    ]
+/// Цели комнаты: дверь обратно на площадь и хозяин. Хозяин стоит справа, середина
+/// комнаты свободна для задания; Кот стоит за столом, и видно его только по пояс, а
+/// дверь у него ниже стола, чтобы не закрывать гостей.
+pub fn room_targets(r: Resident) -> Vec<Target> {
+    match r {
+        Resident::Kot => vec![
+            rect(DOOR, 270, 768, 240, 292),
+            rect(HOST, 1420, 280, 260, 280),
+        ],
+        _ => vec![
+            rect(DOOR, 270, 620, 240, 380),
+            rect(HOST, 1420, 560, 260, 460),
+        ],
+    }
 }
 
 /// Где тележка стоит в начале игры.
@@ -283,14 +324,21 @@ mod tests {
 
     #[test]
     fn targets_of_every_scene_follow_the_size_rule() {
-        for t in [title_targets(), square_targets(), room_targets()] {
-            assert_eq!(check_targets(&without_ground(t)), Ok(()));
+        assert_eq!(check_targets(&title_targets()), Ok(()));
+        for r in Resident::ALL {
+            assert_eq!(check_targets(&room_targets(r)), Ok(()));
+        }
+        for n in 0..=3 {
+            for phase in [Phase::Choosing, Phase::Free, Phase::Road(Resident::Kot)] {
+                let t = square_targets(phase, &Resident::ALL[..n]);
+                assert_eq!(check_targets(&without_ground(t)), Ok(()));
+            }
         }
     }
 
     #[test]
     fn ground_covers_the_canvas_and_stands_last() {
-        let t = square_targets();
+        let t = square_targets(Phase::Free, &[]);
         assert_eq!(t.last().map(|t| t.id), Some(GROUND));
         assert_eq!(
             t.last().map(|t| t.shape.bounds()),
@@ -302,6 +350,8 @@ mod tests {
     fn house_ids_turn_back_into_residents() {
         for r in Resident::ALL {
             assert_eq!(house_of(house_target(r)), Some(r));
+            assert_eq!(letter_of(letter_target(r)), Some(r));
+            assert_eq!(house_of(letter_target(r)), None);
         }
         assert_eq!(house_of(POST), None);
         assert_eq!(house_of(GROUND), None);

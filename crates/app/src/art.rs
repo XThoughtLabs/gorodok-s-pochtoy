@@ -2,6 +2,7 @@
 //! комнаты живёт, пока комната открыта.
 
 use gorodok_core::content::Resident;
+use gorodok_core::tasks::nuts;
 use kit::assets::{self, Manifest};
 use kit::gfx::{PuppetLoading, PuppetSprite};
 use macroquad::texture::Texture2D;
@@ -31,7 +32,32 @@ pub struct Bell {
     pub axis: [f32; 2],
 }
 
+/// Предметы писем и заданий.
+pub struct Props {
+    pub envelope: Texture2D,
+    pub stamp: Texture2D,
+    pub hand: Texture2D,
+    pub star: Texture2D,
+    pub gift: Texture2D,
+    pub bush: Texture2D,
+    pub grasshopper: Texture2D,
+    /// По видам: грецкий, лесной, шишка, жёлудь.
+    pub nuts: Vec<Texture2D>,
+    pub basket: Texture2D,
+    pub gear: Texture2D,
+    pub socket: Texture2D,
+    pub carousel: Texture2D,
+    pub clock: Texture2D,
+    pub hour_hand: Texture2D,
+    pub minute_hand: Texture2D,
+    pub pie: Texture2D,
+    pub cut_pie: Texture2D,
+    pub piece: Texture2D,
+    pub plate: Texture2D,
+}
+
 pub struct Town {
+    pub props: Props,
     pub ground: Texture2D,
     pub houses: Vec<Texture2D>,
     /// Откуда идёт дым, долями картинки дома.
@@ -87,6 +113,28 @@ pub fn town_codes() -> Vec<String> {
             "skameyka",
             "fonar",
             "dver",
+            "konvert",
+            "marka",
+            "ruka",
+            "zvezda",
+            "podarok-korobka",
+            "kust",
+            "kuznechik",
+            "oreh-1",
+            "oreh-2",
+            "oreh-3",
+            "oreh-4",
+            "korzinka",
+            "shesterenka",
+            "gnezdo",
+            "karusel",
+            "chasy",
+            "strelka-chasovaya",
+            "strelka-minutnaya",
+            "pirog",
+            "pirog-nadrezannyy",
+            "kusochek",
+            "tarelka",
         ]
         .map(str::to_string),
     );
@@ -237,7 +285,31 @@ impl Loading {
         let fountain = (1..=FOUNTAIN_FRAMES)
             .map(|i| take(&format!("fontan-{i}")))
             .collect::<Result<_, _>>()?;
+        let props = Props {
+            envelope: take("konvert")?,
+            stamp: take("marka")?,
+            hand: take("ruka")?,
+            star: take("zvezda")?,
+            gift: take("podarok-korobka")?,
+            bush: take("kust")?,
+            grasshopper: take("kuznechik")?,
+            nuts: (1..=nuts::KINDS)
+                .map(|i| take(&format!("oreh-{i}")))
+                .collect::<Result<_, _>>()?,
+            basket: take("korzinka")?,
+            gear: take("shesterenka")?,
+            socket: take("gnezdo")?,
+            carousel: take("karusel")?,
+            clock: take("chasy")?,
+            hour_hand: take("strelka-chasovaya")?,
+            minute_hand: take("strelka-minutnaya")?,
+            pie: take("pirog")?,
+            cut_pie: take("pirog-nadrezannyy")?,
+            piece: take("kusochek")?,
+            plate: take("tarelka")?,
+        };
         Ok(Town {
+            props,
             ground: take("fon-ploshchad")?,
             houses,
             smoke,

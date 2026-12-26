@@ -8,6 +8,7 @@ use crate::pixels;
 use crate::{make_dir, open_rgba, read_json, save_png};
 use image::{imageops, RgbaImage};
 use kit::assets::Manifest;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Дома: код в игре и имя файла в папке `gorodok/doma-vyrezano`.
@@ -31,55 +32,83 @@ const THINGS: [(&str, &str, u32); 6] = [
     ("fonar", "vyrezano/fonar.png", 2),
 ];
 
-/// Фоны домов: код и имя файла в папке `fony`.
-const ROOMS: [(&str, &str); 5] = [
-    ("fon-belka", "kladovaya-1536x864.png"),
-    ("fon-yozh", "masterskaya-1536x864.png"),
-    ("fon-kot", "pekarnya-1536x864.png"),
-    ("fon-enot", "sad-1536x864.png"),
-    ("fon-drakonchik", "nebo-1536x864.png"),
+/// Предметы заданий: код, путь внутри исходников, во сколько раз уменьшить.
+const TASK_THINGS: [(&str, &str, u32); 21] = [
+    (
+        "kuznechik",
+        "meshy/zadaniya-domov/kuznechik-vyrezano.png",
+        4,
+    ),
+    ("kust", "geroi/enot/predmety/enot-kust.png", 1),
+    ("oreh-1", "geroi/belka/predmety/belka-oreh-gretskiy.png", 2),
+    ("oreh-2", "geroi/belka/predmety/belka-oreh-lesnoy.png", 2),
+    ("oreh-3", "geroi/belka/predmety/belka-shishka.png", 2),
+    ("oreh-4", "geroi/belka/predmety/belka-zhelud.png", 2),
+    ("korzinka", "geroi/yozh/predmety/yozh-korzinka.png", 2),
+    ("shesterenka", "geroi/yozh/predmety/yozh-shesterenka.png", 2),
+    ("pirog", "geroi/kot/predmety/kot-pirog.png", 1),
+    (
+        "pirog-nadrezannyy",
+        "geroi/kot/predmety/kot-pirog-nadrezannyy.png",
+        1,
+    ),
+    ("kusochek", "geroi/kot/predmety/kot-kusok-piroga.png", 1),
+    ("tarelka", "geroi/kot/predmety/kot-tarelka.png", 1),
+    ("marka", "geroi/enot/predmety/enot-marka.png", 1),
+    ("ruka", "gorodok/vyrezano/ruka-ukazatel.png", 2),
+    ("zvezda", "gorodok/vyrezano/zvezda.png", 4),
+    ("karusel", "predmety/vyrezano/karusel.png", 2),
+    ("chasy", "predmety/chasy-s-deleniyami-1024.png", 2),
+    (
+        "strelka-chasovaya",
+        "predmety/chasy-strelka-chasovaya-1024.png",
+        2,
+    ),
+    (
+        "strelka-minutnaya",
+        "predmety/chasy-strelka-minutnaya-1024.png",
+        2,
+    ),
+    ("podarok-korobka", "predmety/vyrezano/podarok.png", 4),
+    ("flazhki", "gorodok/vyrezano/flazhki.png", 1),
 ];
 
-/// Звуки этого этапа. В игру идут только звуки, которые утвердил владелец проекта:
-/// список утверждённых лежит в `zvuki/spisok.json`, чужого имени инструмент не примет.
-const SOUNDS: [&str; 37] = [
-    "muzyka/muz-zastavka",
-    "muzyka/muz-ploshchad",
-    "muzyka/muz-dom-enot",
-    "muzyka/muz-dom-belka",
-    "muzyka/muz-dom-yozh",
-    "muzyka/muz-dom-kot",
-    "muzyka/muz-dom-drakonchik",
-    "zvuki/kolokol-1",
-    "zvuki/kolokol-2",
-    "zvuki/kolokol-3",
-    "zvuki/kolokol-4",
-    "zvuki/kolokol-5",
-    "zvuki/kolokol-6",
-    "zvuki/kolokol-7",
-    "zvuki/kolokol-8",
-    "zvuki/lesenka-1",
-    "zvuki/lesenka-2",
-    "zvuki/lesenka-3",
-    "zvuki/lesenka-4",
-    "zvuki/lesenka-5",
-    "zvuki/lesenka-6",
-    "zvuki/lesenka-7",
-    "zvuki/lesenka-8",
-    "zvuki/pryzhok-pruzhinka",
-    "zvuki/pryzhok-pruzhinka-2",
-    "zvuki/pryzhok-pruzhinka-3",
-    "zvuki/telezhka-din-din",
-    "zvuki/telezhka-din-din-2",
-    "zvuki/zevok-lenivca",
-    "zvuki/nota-golub-fleyta",
-    "zvuki/nota-enot-struna",
-    "zvuki/nota-belka-ksilofon",
-    "zvuki/nota-ezh-treshchotka",
-    "zvuki/nota-kot-akkordeon",
-    "zvuki/nota-drakonchik-tuba",
-    "zvuki/nota-lenivec-chelesta",
-    "zvuki/podskazka",
+/// Гнездо для шестерёнки: круглая выемка, вырезанная из картинки часов. Код, путь,
+/// середина и радиус в точках исходника, во сколько раз уменьшить.
+const SOCKET: (&str, &str, (f32, f32), f32, u32) = (
+    "gnezdo",
+    "predmety/chasy-s-deleniyami-1024.png",
+    (512.5, 787.5),
+    108.0,
+    1,
+);
+
+/// Чистый конверт на пурпурном фоне: код, путь, во сколько раз уменьшить.
+const ENVELOPE: (&str, &str, u32) = ("konvert", "geroi/golub/golub-konvert-otdelno-2048.png", 4);
+
+/// Фоны домов: код, путь внутри исходников, имя в игре.
+const ROOMS: [(&str, &str, &str); 5] = [
+    ("fon-belka", "fony/kladovaya-1536x864.png", "kladovaya"),
+    ("fon-yozh", "fony/masterskaya-1536x864.png", "masterskaya"),
+    ("fon-kot", "fony/pekarnya-1536x864.png", "pekarnya"),
+    ("fon-enot", "fony/sad-1536x864.png", "sad"),
+    (
+        "fon-drakonchik",
+        "meshy/zadaniya-domov/kotelnaya-vnutri.png",
+        "kotelnaya",
+    ),
+];
+
+/// Музыка: утверждённый список лежит в `zvuki/spisok.json`.
+const MUSIC: [&str; 8] = [
+    "muz-zastavka",
+    "muz-ploshchad",
+    "muz-dom-enot",
+    "muz-dom-belka",
+    "muz-dom-yozh",
+    "muz-dom-kot",
+    "muz-dom-drakonchik",
+    "muz-pismo-doshlo",
 ];
 
 /// Картинки заставки: файл в папке `zastavka/v-igru` и его точный размер. Они уже в размере
@@ -163,7 +192,11 @@ const DOOR: [(f32, f32); 21] = [
 pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String> {
     let town = src.join("gorodok");
     make_dir(&out.join("gorodok"))?;
-    let mut put = Put { out, manifest };
+    let mut put = Put {
+        out,
+        manifest,
+        folder: "gorodok",
+    };
     let marks = read_json(&town.join("vyrezano/razmetka-ozhivleniya.json"))?;
     let mark = |name: &str, field: &str| -> Result<Vec<f32>, String> {
         marks[name][field]
@@ -237,10 +270,26 @@ pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String
 
     let square = open_rgba(&src.join("fony/ploshchad-1376x768.png"))?;
     put.background("fon-ploshchad", "ploshchad", &pixels::fit_square(&square))?;
-    for (code, file) in ROOMS {
-        let img = open_rgba(&src.join("fony").join(file))?;
-        put.background(code, file.split('-').next().unwrap_or(file), &img)?;
+    for (code, file, name) in ROOMS {
+        put.background(code, name, &open_rgba(&src.join(file))?)?;
     }
+
+    make_dir(&out.join("predmety"))?;
+    put.folder = "predmety";
+    for (code, file, k) in TASK_THINGS {
+        let img = open_rgba(&src.join(file))?;
+        put.picture(code, &Cut::by_opaque(&img, code)?.of(&img), k)?;
+    }
+    let (code, file, middle, r, k) = SOCKET;
+    let round: Vec<(f32, f32)> = (0..72)
+        .map(|i| (i as f32 * std::f32::consts::TAU / 72.0).sin_cos())
+        .map(|(s, c)| (middle.0 + r * c, middle.1 + r * s))
+        .collect();
+    let img = pixels::keep_polygon(&open_rgba(&src.join(file))?, &round);
+    put.picture(code, &Cut::by_opaque(&img, code)?.of(&img), k)?;
+    let (code, file, k) = ENVELOPE;
+    let img = pixels::remove_magenta(&open_rgba(&src.join(file))?);
+    put.picture(code, &Cut::by_opaque(&img, code)?.of(&img), k)?;
 
     sounds(&src.join("zvuki"), out, put.manifest)?;
     intro(&src.join("zastavka"), out, put.manifest)
@@ -273,30 +322,114 @@ fn intro(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String> 
     Ok(())
 }
 
-/// Копирует утверждённые звуки.
+/// Копирует звуки, которые называет ядро, и музыку. В игру идут только звуки, которые
+/// утвердил владелец проекта: чужого имени инструмент не примет.
 fn sounds(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String> {
-    let list = read_json(&src.join("spisok.json"))?;
-    let approved: Vec<&str> = list
-        .as_array()
-        .ok_or("spisok.json: нужен список")?
+    // Имя файла и чужие записи, из которых он сделан.
+    let mut approved = BTreeMap::new();
+    for list in ["spisok.json", "spisok-gotovye.json"] {
+        let list = read_json(&src.join(list))?;
+        for v in list.as_array().ok_or("список звуков: нужен список")? {
+            let from = v["zapisi"].as_array().map_or(Vec::new(), |z| {
+                z.iter()
+                    .filter_map(|z| z.as_str().map(str::to_string))
+                    .collect()
+            });
+            if let Some(file) = v["file"].as_str() {
+                approved.insert(file.to_string(), from);
+            }
+        }
+    }
+    let sources = read_json(&src.join("gotovye/istochniki.json"))?;
+    let mut borrowed = String::new();
+    let short = gorodok_core::content::effects();
+    let names = MUSIC
         .iter()
-        .filter_map(|v| v["file"].as_str())
-        .collect();
-    make_dir(&out.join("zvuki"))?;
-    make_dir(&out.join("muzyka"))?;
-    for name in SOUNDS {
+        .map(|m| format!("muzyka/{m}"))
+        .chain(short.iter().map(|z| format!("zvuki/{z}")));
+    for folder in ["zvuki", "muzyka"] {
+        make_dir(&out.join(folder))?;
+    }
+    let mut count = 0;
+    for name in names {
         let rel = format!("{name}.ogg");
-        if !approved.contains(&rel.as_str()) {
-            return Err(format!("{rel}: звука нет в списке утверждённых"));
+        let from = approved
+            .get(&rel)
+            .ok_or_else(|| format!("{rel}: звука нет в списке утверждённых"))?;
+        if !from.is_empty() {
+            let origin = origin(&sources, from).map_err(|e| format!("{rel}: {e}"))?;
+            borrowed += &format!("| `assets/{rel}` | {origin} |\n");
         }
         let bytes = std::fs::read(src.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
-        kit::ogg::check(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+        let info = kit::ogg::check(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+        if info.rate != SOUND_RATE {
+            return Err(format!("{rel}: частота {}", info.rate));
+        }
         std::fs::write(out.join(&rel), &bytes).map_err(|e| format!("{rel}: {e}"))?;
-        let code = name.rsplit('/').next().unwrap_or(name);
+        let code = name.rsplit('/').next().unwrap_or(&name);
         manifest.sounds.insert(code.to_string(), rel);
+        count += 1;
     }
-    println!("звуков {}", SOUNDS.len());
+    let licence = out.join("../licenses/zvuki.md");
+    let text = format!("{BORROWED}{borrowed}");
+    std::fs::write(&licence, text).map_err(|e| format!("{}: {e}", licence.display()))?;
+    println!("звуков {count}");
     Ok(())
+}
+
+/// Начало записи о чужих звуках. Саму таблицу пишет [`sounds`].
+const BORROWED: &str = "# Звуки из чужих записей: кто автор и на каких условиях
+
+Этот файл пишет инструмент `podgotovka`. Из каждой записи взят кусочек, он очищен, обрезан и
+сведён с другими. Остальные короткие звуки посчитаны своей программой, о них сказано в
+`gorodok.md`.
+
+| Файл | Из чего сделан | Автор | Условия |
+|---|---|---|---|
+";
+
+/// Откуда взяты записи: ссылки, авторы и лицензии, готовые колонки таблицы.
+fn origin(sources: &serde_json::Value, from: &[String]) -> Result<String, String> {
+    let empty = Vec::new();
+    let list = |name: &str| sources[name].as_array().unwrap_or(&empty).iter();
+    let mut found = BTreeSet::new();
+    for z in from {
+        // Набор Kenney лежит в папке `kenney/kenney_<набор>`, запись Викисклада это код.
+        let mut parts = z.split('/').skip(1);
+        let (folder, file) = (parts.next().unwrap_or(z), parts.next());
+        let set = folder.trim_start_matches("kenney_");
+        let source = if file.is_some() {
+            list("kenney").find(|k| k["ssylka"].as_str().is_some_and(|s| s.ends_with(set)))
+        } else {
+            list("vikisklad").find(|v| v["kod"] == folder)
+        };
+        let source = source.ok_or_else(|| format!("нет источника {z}"))?;
+        let field = |names: [&str; 2]| {
+            names
+                .iter()
+                .find_map(|n| source[*n].as_str())
+                .unwrap_or("не указан")
+        };
+        found.insert((
+            format!(
+                "[{}]({})",
+                field(["nabor", "fayl"]),
+                field(["ssylka", "pervoistochnik"])
+            ),
+            field(["avtor", "avtor"]).to_string(),
+            field(["licenziya", "licenziya"]).to_string(),
+        ));
+    }
+    let column = |pick: fn(&(String, String, String)) -> &String| {
+        let all: BTreeSet<&String> = found.iter().map(pick).collect();
+        all.into_iter().cloned().collect::<Vec<_>>().join(", ")
+    };
+    Ok(format!(
+        "{} | {} | {}",
+        column(|f| &f.0),
+        column(|f| &f.1),
+        column(|f| &f.2)
+    ))
 }
 
 /// Рамка обрезки на большой картинке.
@@ -331,6 +464,8 @@ impl Cut {
 struct Put<'a> {
     out: &'a Path,
     manifest: &'a mut Manifest,
+    /// Папка, куда идут картинки.
+    folder: &'static str,
 }
 
 impl Put<'_> {
@@ -341,7 +476,7 @@ impl Put<'_> {
     }
 
     fn save(&mut self, code: &str, img: &RgbaImage) -> Result<(), String> {
-        let rel = format!("gorodok/{code}.png");
+        let rel = format!("{}/{code}.png", self.folder);
         save_png(img, &self.out.join(&rel))?;
         println!("{code}: {}x{}", img.width(), img.height());
         self.manifest.images.insert(code.to_string(), rel);

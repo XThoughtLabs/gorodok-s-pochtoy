@@ -10,6 +10,7 @@
 )]
 
 mod art;
+mod dates;
 mod files;
 mod journal;
 mod motion;
@@ -22,6 +23,7 @@ use art::{Loading, Town};
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
+use gorodok_core::day::Phase;
 use gorodok_core::game::{Command, Game, Input, Op, OpResult, Scene};
 use gorodok_core::lines;
 use gorodok_core::town::{self, Point};
@@ -36,7 +38,7 @@ use macroquad::color::Color;
 use macroquad::miniquad;
 use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
-use motion::{Reactions, Ride};
+use motion::{Reactions, Ride, Slides};
 use std::time::{Duration, Instant};
 use title::Title;
 use voice::Voice;
@@ -235,8 +237,15 @@ struct Shell {
     curtain: Curtain,
     ride: Option<Ride>,
     reactions: Reactions,
+    /// Предметы задания по дороге на свои места.
+    slides: Slides,
     ripple: Option<Ripple>,
     pressed: Option<TargetId>,
+    /// Где палец лёг на цель и где он сейчас, в точках холста.
+    pressed_at: (f32, f32),
+    finger: Option<(f32, f32)>,
+    /// Дата, которую ядро уже знает.
+    date: Option<i32>,
     sounds: Sounds,
     voice: Voice,
     /// Ядру уже сказано, что новую сцену видно.
@@ -375,6 +384,12 @@ impl Shell {
             Scene::House(r) => Some(r),
             _ => None,
         };
+        let day = &self.game.life().day;
+        let with_letter = matches!(day.phase, Phase::Road(_)) || day.task.is_some_and(|t| t.letter);
+        if host.is_some() && with_letter {
+            let code = content::MUSIC_REWARD;
+            add_sound(&mut self.sounds, &self.manifest, code, &mut self.journal).await;
+        }
         for line in lines::all().iter().filter(|l| !voice::stays(l, host)) {
             self.sounds.remove(&line.code);
         }
@@ -413,6 +428,7 @@ impl Shell {
             Outcome::Feedback(id) => {
                 self.taps += 1;
                 self.pressed = Some(id);
+                self.pressed_at = at;
                 self.sounds.play_tap(TAP, 0.7);
             }
             Outcome::Fired(id) => {
@@ -434,8 +450,32 @@ impl Shell {
                     self.tell(Input::Action(Action::Target(id)));
                 }
             }
-            // Переносить в городке нечего: палец ушёл на другую цель, это отмена.
-            Outcome::Dropped { .. } | Outcome::Cancelled(_) => self.pressed = None,
+            // В задании это перенос предмета на место. На площади переносить нечего, ядро
+            // такое действие не примет.
+            Outcome::Dropped { from, to } => {
+                self.pressed = None;
+                self.tell(Input::Action(Action::Transfer { from, to }));
+            }
+            Outcome::Cancelled(_) => self.pressed = None,
+        }
+    }
+
+    /// Предмет, который тянут пальцем, и место пальца.
+    fn drag(&self) -> Option<(TargetId, (f32, f32))> {
+        /// С такого сдвига палец уже тянет, а не нажимает.
+        const PULLED: f32 = 18.0;
+        let (id, at) = (self.pressed?, self.finger?);
+        let far = (at.0 - self.pressed_at.0).hypot(at.1 - self.pressed_at.1);
+        (far > PULLED).then_some((id, at))
+    }
+
+    /// Говорит ядру дату, если она сменилась.
+    fn tell_date(&mut self) {
+        let today = dates::today();
+        if self.date != Some(today) {
+            self.date = Some(today);
+            self.journal.line(&format!("data {today}"));
+            self.tell(Input::Today(today));
         }
     }
 
@@ -465,6 +505,10 @@ impl Shell {
             self.tell(Input::Finished(op, OpResult::Done));
             self.ride.take_if(|r| r.op == op);
         }
+        if let Some(task) = self.game.task() {
+            let deal = self.rooms_opened * 256 + task.round() as u32;
+            self.slides.step(deal, &view::rests(task), self.drag());
+        }
     }
 
     /// Ход заставки. Время настоящее, не обрезанное: иначе движения отстанут от музыки.
@@ -480,6 +524,8 @@ impl Shell {
     fn draw(&self, painter: &mut Painter, alpha: f32) {
         clear_background(BACKDROP);
         let moment = view::Moment {
+            game: &self.game,
+            slides: &self.slides,
             reactions: &self.reactions,
             now: self.now,
             cart: self
@@ -542,7 +588,11 @@ impl Shell {
 }
 
 fn all_music() -> Vec<&'static str> {
-    let mut all = vec![content::MUSIC_TITLE, content::MUSIC_SQUARE];
+    let mut all = vec![
+        content::MUSIC_TITLE,
+        content::MUSIC_SQUARE,
+        content::MUSIC_REWARD,
+    ];
     all.extend(content::Resident::ALL.map(content::Resident::music));
     all
 }
@@ -725,7 +775,7 @@ async fn main() {
     };
 
     let mut shell = Shell {
-        game: Game::new(snapshot),
+        game: Game::new(snapshot, dates::seed()),
         manifest,
         town,
         title: Some(title),
@@ -734,8 +784,12 @@ async fn main() {
         curtain: Curtain::Open,
         ride: None,
         reactions: Reactions::default(),
+        slides: Slides::default(),
         ripple: None,
         pressed: None,
+        pressed_at: (0.0, 0.0),
+        finger: None,
+        date: None,
         sounds,
         voice: Voice::default(),
         told_shown: false,
@@ -746,6 +800,7 @@ async fn main() {
         taps: 0,
         rooms_opened: 0,
     };
+    shell.tell_date();
     shell.begin();
 
     let mut gestures = Gestures::new();
@@ -784,6 +839,8 @@ async fn main() {
                             t.resumed();
                         }
                         shell.journal.line("vozvrat");
+                        // Пока игра спала, мог наступить другой день.
+                        shell.tell_date();
                         shell.tell(Input::Resume);
                     }
                     continue;
@@ -812,6 +869,11 @@ async fn main() {
                 shell.journal.flush();
             }
         }
+
+        shell.finger = gestures
+            .holder()
+            .and_then(|p| input.position(p))
+            .map(|(x, y)| view.to_canvas(x, y));
 
         let quitting = macroquad::input::is_quit_requested();
         if quitting {
@@ -845,6 +907,7 @@ async fn main() {
         let step = clock.next_step();
         if step >= last_status + STATUS_EVERY_STEPS {
             last_status = step;
+            shell.tell_date();
             let line = shell.status(&painter, step);
             shell.journal.line(&line);
             shell.journal.flush();
@@ -1088,7 +1151,7 @@ mod curtain_tests {
 
     #[test]
     fn touches_gathered_while_a_room_loads_do_not_press_its_door() {
-        let mut game = Game::new(None);
+        let mut game = Game::new(None, 1);
         let first = game.begin();
         open_scene(&mut game, first);
         let play = game.handle(Input::Action(Action::Target(town::PLAY)));
@@ -1104,7 +1167,10 @@ mod curtain_tests {
             ts.iter()
                 .any(|t: &Target| t.id == id && t.shape.contains(x, y, 0.0))
         };
-        assert!(covers(&town::square_targets(), kot) && covers(&game.targets(), town::DOOR));
+        assert!(
+            covers(&town::square_targets(Phase::Free, &[]), kot)
+                && covers(&game.targets(), town::DOOR)
+        );
 
         let view = Viewport::fit(1920.0, 1080.0);
         let mut gestures = Gestures::new();

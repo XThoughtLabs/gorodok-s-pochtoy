@@ -1,10 +1,15 @@
 //! Рисование сцен по состоянию ядра. Ничего в игре не меняет.
 
+mod room;
+
+pub use room::{rests, room};
+
 use crate::art::{anim, Town};
-use crate::motion::{bell_angle, hop, Reactions};
+use crate::motion::{bell_angle, ease, hop, pop, stamp_flight, Reactions, Slides, LETTER_FLIGHT};
 use contract::{TargetId, CANVAS_H, CANVAS_W};
 use gorodok_core::content::Resident;
-use gorodok_core::game::{Actor, Cart};
+use gorodok_core::day::Phase;
+use gorodok_core::game::{Actor, Cart, Game};
 use gorodok_core::lines::{Line, Speaker};
 use gorodok_core::town;
 use kit::gfx::{colors, Painter, PuppetSprite};
@@ -17,6 +22,9 @@ const SHADOW: Color = Color::new(0.12, 0.16, 0.05, 0.42);
 
 /// Что нужно знать для рисования кадра.
 pub struct Moment<'a> {
+    pub game: &'a Game,
+    /// Где сейчас предметы задания.
+    pub slides: &'a Slides,
     pub reactions: &'a Reactions,
     /// Секунды активного времени.
     pub now: f32,
@@ -88,6 +96,10 @@ const BENCH: Spot = spot(1735.0, 640.0, 130.0);
 const LAMPS: [Spot; 2] = [spot(185.0, 640.0, 58.0), spot(1645.0, 640.0, 58.0)];
 const CART_W: f32 = 212.0;
 const PIGEON_HEIGHT: f32 = 150.0;
+/// Крупный конверт во время дороги: середина и ширина.
+const BIG_ENVELOPE: (f32, f32, f32) = (345.0, 545.0, 224.0);
+/// Место альбома: сюда улетает марка.
+const ALBUM: (f32, f32) = (1600.0, 545.0);
 
 struct Pen<'a> {
     painter: &'a mut Painter,
@@ -167,10 +179,162 @@ impl Pen<'_> {
         }
     }
 
+    fn pigeon_anim(&self) -> (&'static str, f32) {
+        let happy = self.m.reactions.age(Actor::Pigeon, self.m.now);
+        match (self.m.talking(Speaker::Pigeon), happy) {
+            (Some(time), _) => (anim::TALK, time),
+            (None, Some(age)) => (anim::HAPPY, age),
+            (None, None) => (anim::IDLE, self.m.now),
+        }
+    }
+
+    fn phase(&self) -> Phase {
+        self.m.game.life().day.phase
+    }
+
+    /// Конверт с головой адресата: середина и ширина.
+    fn envelope(&self, who: Resident, x: f32, y: f32, w: f32, angle: f32) {
+        let t = &self.art.props.envelope;
+        let h = height(t, w);
+        self.painter
+            .image_rotated(t, x - w / 2.0, y - h / 2.0, w, h, angle, (x, y), WHITE);
+        self.portrait(who, x, y - h * 0.02, h * 0.92, angle);
+    }
+
+    /// Голова жителя: середина и высота.
+    fn portrait(&self, who: Resident, x: f32, y: f32, tall: f32, angle: f32) {
+        let sprite = &self.art.residents[who.index()];
+        if let Some(t) = sprite.face(anim::CALM_FACE) {
+            let w = tall * t.width() / t.height();
+            let (left, top) = (x - w / 2.0, y - tall / 2.0);
+            self.painter
+                .image_rotated(t, left, top, w, tall, angle, (x, y), WHITE);
+        }
+    }
+
+    /// Конверты перед почтой, конверт в полёте и крупный конверт во время дороги.
+    fn letters(&self) {
+        let day = &self.m.game.life().day;
+        let shown = town::square_targets(Phase::Choosing, &day.letters);
+        let place = |r: Resident| {
+            let t = shown.iter().find(|t| t.id == town::letter_target(r))?;
+            let (x, y, w, h) = t.shape.bounds();
+            Some((x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0))
+        };
+        match day.phase {
+            Phase::Choosing => {
+                let age = self.m.reactions.age(Actor::Envelopes, self.m.now);
+                for (i, &r) in day.letters.iter().enumerate() {
+                    let Some((x, y)) = place(r) else { continue };
+                    // Вылетают из почты по одному и покачиваются.
+                    let out = age.map_or(1.0, |a| pop(a / 0.45 - 0.25 * i as f32));
+                    let sway = self.m.now * 2.0 + i as f32 * 1.3;
+                    let w = 186.0 * out * pressed_scale(self.m, town::letter_target(r));
+                    let y = y + 60.0 * (1.0 - out) + sway.sin() * 5.0;
+                    self.painter.spot(x, y + 82.0, 70.0 * out, 14.0, SHADOW);
+                    self.envelope(r, x, y, w, (sway * 0.8).sin() * 2.5);
+                }
+            }
+            Phase::Road(r) => {
+                let (bx, by, bw) = BIG_ENVELOPE;
+                let part = self
+                    .m
+                    .reactions
+                    .age(Actor::Letter(r), self.m.now)
+                    .map_or(1.0, |a| ease(a / LETTER_FLIGHT));
+                let from = place(r).unwrap_or((bx, by));
+                let x = from.0 + (bx - from.0) * part;
+                let y = from.1 + (by - from.1) * part - 120.0 * part * (1.0 - part);
+                let w = 186.0 + (bw - 186.0) * part;
+                self.painter.spot(x, y + w * 0.4, w * 0.45, 16.0, SHADOW);
+                let sway = (self.m.now * 1.7).sin() * 2.0;
+                self.envelope(r, x, y, w, sway);
+            }
+            _ => {}
+        }
+    }
+
+    /// Где сейчас марка, если её показывают: середина, ширина и угол. Сначала она крупно
+    /// посередине, потом улетает в точку (`to_x`, `to_y`).
+    fn stamp(&self, to_x: f32, to_y: f32) -> Option<(f32, f32, f32, Resident)> {
+        let (r, age) = Resident::ALL.into_iter().find_map(|r| {
+            let age = self.m.reactions.age(Actor::Stamp(r), self.m.now)?;
+            Some((r, age))
+        })?;
+        let part = stamp_flight(age);
+        let (x, y) = (960.0, 430.0);
+        Some((
+            x + (to_x - x) * part,
+            y + (to_y - y) * part - 160.0 * part * (1.0 - part),
+            300.0 * pop(age / 0.45) * (1.0 - 0.82 * part),
+            r,
+        ))
+    }
+
+    fn stamp_picture(&self, x: f32, y: f32, w: f32, r: Resident) {
+        let angle = (self.m.now * 3.0).sin() * 4.0;
+        let t = &self.art.props.stamp;
+        let h = height(t, w);
+        if w > 200.0 {
+            self.stars(x, y, (self.m.now * 0.6).fract(), 9);
+        }
+        self.painter
+            .image_rotated(t, x - w / 2.0, y - h / 2.0, w, h, angle, (x, y), WHITE);
+        self.portrait(r, x, y, h * 0.62, angle);
+    }
+
+    /// Подарок городку появляется у дома того, кто его подарил.
+    fn new_gift(&self) {
+        for r in Resident::ALL {
+            let Some(age) = self.m.reactions.age(Actor::Gift(r), self.m.now) else {
+                continue;
+            };
+            let s = house_spot(r);
+            let w = 120.0 * pop(age / 0.5);
+            let y = s.base + 20.0 - hop(age / 2.0) * 30.0;
+            self.shadow(s.x, s.base + 16.0, 62.0);
+            self.stars(s.x, y - 60.0, age / 2.2, 8);
+            self.put(&self.art.props.gift, &spot(s.x, y, w), 1.0);
+        }
+    }
+
+    /// Рука показывает, куда нажать.
+    fn hand(&self) {
+        let Some(id) = self.m.game.hint() else { return };
+        let targets = self.m.game.targets();
+        let Some(t) = targets.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let (x, y, w, h) = t.shape.bounds();
+        let (x, y) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
+        // Кончик пальца на картинке справа внизу. На верхней половине экрана рука
+        // показывает снизу вверх: так она не закрывает того, на кого показывает.
+        const TIP: (f32, f32) = (0.6, 0.97);
+        let hand = &self.art.props.hand;
+        let hw = 132.0;
+        let hh = height(hand, hw);
+        let back = 12.0 + (self.m.now * 5.0).sin() * 12.0;
+        let from_below = y < 620.0;
+        let (turn, tip) = if from_below {
+            (180.0, y + h as f32 * 0.24 + back)
+        } else {
+            (0.0, y - h as f32 * 0.1 - back)
+        };
+        let (left, top) = (x - hw * TIP.0, tip - hh * TIP.1);
+        self.painter
+            .image_rotated(hand, left, top, hw, hh, turn, (x, tip), WHITE);
+    }
+
     fn house(&mut self, r: Resident) {
         let s = house_spot(r);
         let t = &self.art.houses[r.index()];
-        let scale = pressed_scale(self.m, town::house_target(r));
+        // Дом, где ждут письмо, покачивается.
+        let calls = if self.phase() == Phase::Road(r) {
+            1.0 + 0.022 * (self.m.now * 4.5).sin()
+        } else {
+            1.0
+        };
+        let scale = calls * pressed_scale(self.m, town::house_target(r));
         self.shadow(s.x, s.base - 12.0, s.w * 0.56);
         if let Some(from) = self.art.smoke[r.index()] {
             let (w, h) = (s.w * scale, height(t, s.w * scale));
@@ -316,12 +480,7 @@ impl Pen<'_> {
             .image_flipped(&self.art.cart, x, y, CART_W, h, left, WHITE);
         // Середина кузова левее середины картинки: справа ручка.
         let seat = if left { 0.59 } else { 0.41 };
-        let happy = self.m.reactions.age(Actor::Pigeon, self.m.now);
-        let (anim, time) = match (self.m.talking(Speaker::Pigeon), happy) {
-            (Some(time), _) => (anim::TALK, time),
-            (None, Some(age)) => (anim::HAPPY, age),
-            (None, None) => (anim::IDLE, self.m.now),
-        };
+        let (anim, time) = self.pigeon_anim();
         let art = self.art;
         self.puppet(
             &art.pigeon,
@@ -333,6 +492,12 @@ impl Pen<'_> {
             left,
             self.m.cross(Speaker::Pigeon),
         );
+        if let Phase::Road(r) = self.phase() {
+            // Письмо едет в кузове рядом с голубем.
+            let side = if left { -1.0 } else { 1.0 };
+            let (ex, ey) = (x + CART_W * seat + side * 46.0, at.y - h * 0.84 - dip);
+            self.envelope(r, ex, ey, 78.0, side * 8.0);
+        }
         self.painter
             .image_flipped(&self.art.cart_front, x, y, CART_W, h, left, WHITE);
     }
@@ -412,26 +577,10 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
             Thing::Cart => pen.cart(),
         }
     }
-}
-
-/// Комната жителя: фон, дверь на площадь, хозяин.
-pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m: &Moment) {
-    painter.image(back, 0.0, 0.0, CANVAS_W as f32, CANVAS_H as f32, WHITE);
-    let mut pen = Pen { painter, art, m };
-    let door = spot(390.0, 990.0, 226.0);
-    pen.shadow(door.x, door.base - 4.0, door.w * 0.62);
-    pen.put(&art.door, &door, pressed_scale(m, town::DOOR));
-    let (anim, time) = pen.resident_anim(r, false);
-    pen.shadow(1080.0, 1016.0, 170.0);
-    let tall = 500.0 * pressed_scale(m, town::HOST);
-    pen.puppet(
-        &art.residents[r.index()],
-        anim,
-        time,
-        1080.0,
-        1020.0,
-        tall,
-        false,
-        m.cross(Speaker::Resident(r)),
-    );
+    pen.letters();
+    pen.new_gift();
+    if let Some((x, y, w, r)) = pen.stamp(ALBUM.0, ALBUM.1) {
+        pen.stamp_picture(x, y, w, r);
+    }
+    pen.hand();
 }

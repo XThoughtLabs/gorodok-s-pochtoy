@@ -3,6 +3,7 @@
 //! Здесь только порядок. Когда сцену уже видно и когда игра стоит на паузе, решает
 //! ядро; звук и счёт времени ведёт оболочка.
 
+use crate::content::Resident;
 use crate::game::Op;
 use crate::lines::{Line, Role, Speaker};
 
@@ -13,6 +14,17 @@ pub struct Talk {
     pub lines: Vec<&'static Line>,
     /// Короткий звук вместо слов, пока записи голоса нет.
     pub instead: Option<&'static str>,
+    /// Что показать в миг, когда запись зазвучит.
+    pub cue: Option<Cue>,
+}
+
+/// Показ, привязанный к началу слов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    /// Марка летит в альбом.
+    Stamp(Resident),
+    /// На площади появляется подарок.
+    Gift(Resident),
 }
 
 impl Talk {
@@ -25,7 +37,8 @@ impl Talk {
 #[derive(Clone, Debug, Default)]
 pub struct Speech {
     now: Option<(Op, Talk)>,
-    /// Кто ждёт. Инструкция и отзыв ждут не больше чем по одному.
+    /// Кто ждёт. Инструкция ждёт одна; отзывы копятся, только если их поставили друг за
+    /// другом нарочно ([`Speech::then`]).
     queue: Vec<Talk>,
 }
 
@@ -63,9 +76,9 @@ impl Speech {
         if talk.lines.is_empty() {
             return;
         }
-        let role = talk.role();
-        self.queue
-            .retain(|t| t.role() == Role::Mandatory || t.role() != role);
+        if talk.role() == Role::Instruction {
+            self.queue.retain(|t| t.role() != Role::Instruction);
+        }
         self.queue.push(talk);
     }
 
@@ -143,6 +156,7 @@ mod tests {
         Talk {
             lines: vec![line(code).unwrap()],
             instead: None,
+            cue: None,
         }
     }
 
@@ -242,6 +256,7 @@ mod tests {
         let empty = Talk {
             lines: vec![],
             instead: None,
+            cue: None,
         };
         s.say(empty.clone());
         s.then(empty);
