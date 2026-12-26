@@ -50,7 +50,7 @@ const fn rect(id: TargetId, x: i32, y: i32, w: i32, h: i32) -> Target {
 }
 
 /// Кнопка «играть» на заставке.
-pub const PLAY_BUTTON: (i32, i32, i32) = (960, 640, 150);
+pub const PLAY_BUTTON: (i32, i32, i32) = (960, 972, 98);
 
 pub fn title_targets() -> Vec<Target> {
     let (cx, cy, r) = PLAY_BUTTON;

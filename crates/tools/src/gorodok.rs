@@ -83,6 +83,41 @@ const SOUNDS: [&str; 37] = [
     "zvuki/podskazka",
 ];
 
+/// Картинки заставки: файл в папке `zastavka/v-igru` и его точный размер. Они уже в размере
+/// игры, их готовят сценарии из `zastavka/programma`, поэтому здесь только копируются. Код
+/// в игре: `zst-` и имя файла.
+const INTRO: [(&str, (u32, u32)); 24] = [
+    ("nebo.jpg", (1536, 720)),
+    ("holmy.png", (1536, 544)),
+    ("holmy-maska.png", (768, 272)),
+    ("lug.png", (1920, 440)),
+    ("lug-maska.png", (960, 220)),
+    ("siyanie.png", (256, 256)),
+    ("luch.png", (150, 628)),
+    ("solntse.png", (285, 285)),
+    ("oblako-ten.png", (400, 205)),
+    ("oblako.png", (400, 205)),
+    ("ten.png", (64, 64)),
+    ("krug.png", (64, 64)),
+    ("konfetti.png", (42, 30)),
+    ("kamen.png", (100, 50)),
+    ("telezhka-pusto.png", (492, 346)),
+    ("telezhka-tret.png", (492, 346)),
+    ("telezhka-dve-treti.png", (492, 346)),
+    ("telezhka-polno.png", (492, 346)),
+    ("koleso.png", (135, 138)),
+    ("stupitsa.png", (49, 54)),
+    ("konvert.png", (150, 104)),
+    ("zvezda.png", (66, 64)),
+    ("marki.png", (1575, 520)),
+    ("knopka.png", (255, 255)),
+];
+
+/// Мелодия начала: идёт 7,5 секунды перед песенкой `muz-zastavka`.
+const INTRO_TUNE: &str = "muz-nachalo";
+/// Частота звуков игры: другую движок пересчитывал бы на ходу.
+const SOUND_RATE: u32 = 44_100;
+
 /// Передняя часть тележки (стенки, колесо, ручка) на обрезанной картинке 450×273:
 /// голубь рисуется между целой тележкой и этой частью и потому сидит внутри.
 const CART_FRONT: [(f32, f32); 12] = [
@@ -210,7 +245,35 @@ pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String
         put.background(code, file.split('-').next().unwrap_or(file), &img)?;
     }
 
-    sounds(&src.join("zvuki"), out, put.manifest)
+    sounds(&src.join("zvuki"), out, put.manifest)?;
+    intro(&src.join("zastavka"), out, put.manifest)
+}
+
+/// Копирует картинки заставки и мелодию начала.
+fn intro(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String> {
+    make_dir(&out.join("zastavka"))?;
+    for (file, size) in INTRO {
+        let from = src.join("v-igru").join(file);
+        let real = image::image_dimensions(&from).map_err(|e| format!("{file}: {e}"))?;
+        if real != size {
+            return Err(format!("{file}: размер {real:?}, а нужен {size:?}"));
+        }
+        let rel = format!("zastavka/{file}");
+        std::fs::copy(&from, out.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
+        let name = file.split('.').next().unwrap_or(file);
+        manifest.images.insert(format!("zst-{name}"), rel);
+    }
+    let rel = format!("muzyka/{INTRO_TUNE}.ogg");
+    let bytes = std::fs::read(src.join(format!("{INTRO_TUNE}.ogg")))
+        .map_err(|e| format!("{INTRO_TUNE}: {e}"))?;
+    let info = kit::ogg::check(&bytes).map_err(|e| format!("{INTRO_TUNE}: {e}"))?;
+    if info.rate != SOUND_RATE {
+        return Err(format!("{INTRO_TUNE}: частота {}", info.rate));
+    }
+    std::fs::write(out.join(&rel), &bytes).map_err(|e| format!("{rel}: {e}"))?;
+    manifest.sounds.insert(INTRO_TUNE.to_string(), rel);
+    println!("заставка: картинок {}, мелодия начала", INTRO.len());
+    Ok(())
 }
 
 /// Копирует утверждённые звуки.

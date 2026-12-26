@@ -14,6 +14,8 @@ mod files;
 mod journal;
 mod motion;
 mod view;
+#[expect(dead_code, reason = "подключает загрузка, следующая правка")]
+mod zastavka;
 
 use art::Town;
 use contract::{Action, Target, TargetId};
@@ -34,8 +36,8 @@ use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride};
 
-/// Цвет до загрузки картинок.
-const BACKDROP: Color = Color::new(0.47, 0.66, 0.33, 1.0);
+/// Цвет до загрузки картинок: заставка выходит из этой же темноты.
+const BACKDROP: Color = Color::new(24.0 / 255.0, 16.0 / 255.0, 44.0 / 255.0, 1.0);
 /// Цвет занавеса между сценами.
 const CURTAIN: Color = Color::new(0.98, 0.90, 0.68, 1.0);
 /// За сколько секунд занавес закрывается и открывается.
