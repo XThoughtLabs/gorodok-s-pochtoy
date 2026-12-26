@@ -23,6 +23,11 @@ const FADE_IN: f32 = 0.6;
 /// За сколько секунд музыка уходит. Меньше, чем закрывается занавес между сценами
 /// (0,3 с): за ним музыку убирают из памяти, и она не должна обрываться.
 pub const FADE_OUT: f32 = 0.25;
+/// Доля громкости музыки, пока кто-то говорит, и за сколько секунд она стихает.
+const DUCK: f32 = 0.35;
+const DUCK_SECONDS: f32 = 0.2;
+/// Громкость голоса: он громче всего остального.
+const VOICE_VOLUME: f32 = 1.0;
 
 struct Loaded {
     sound: Sound,
@@ -37,9 +42,36 @@ pub struct Sounds {
     effects: Slots,
     music: Fader,
     intro: Option<Intro>,
+    /// Чья запись голоса звучит. Голос всегда один.
+    voice: Option<String>,
+    duck: Duck,
     /// Секунды активного времени.
     now: f64,
     silent: bool,
+}
+
+/// Насколько музыка стихла под речь: 1 это полная громкость.
+struct Duck(f32);
+
+impl Default for Duck {
+    fn default() -> Duck {
+        Duck(1.0)
+    }
+}
+
+impl Duck {
+    /// Двигает громкость к нужной. `true`, если она изменилась.
+    fn tick(&mut self, speaking: bool, seconds: f32) -> bool {
+        let goal = if speaking { DUCK } else { 1.0 };
+        let step = seconds / DUCK_SECONDS * (1.0 - DUCK);
+        let before = self.0;
+        self.0 = if before > goal {
+            (before - step).max(goal)
+        } else {
+            (before + step).min(goal)
+        };
+        self.0 != before
+    }
 }
 
 /// Вступление, которое звучит один раз.
@@ -108,6 +140,7 @@ impl Sounds {
         self.looping.retain(|c| c != code);
         self.music.forget(code);
         self.intro.take_if(|i| i.code == code);
+        self.voice.take_if(|c| c == code);
     }
 
     /// Есть ли такой звук.
@@ -136,6 +169,25 @@ impl Sounds {
         if let (false, Some(l)) = (self.silent, self.map.get(code)) {
             audio::stop_sound(&l.sound);
             audio::play_sound(&l.sound, params(false, volume));
+        }
+    }
+
+    /// Проигрывает запись голоса: прежняя смолкает, музыка становится тише. Возвращает
+    /// длину записи в секундах; `None`, если записи нет.
+    pub fn play_voice(&mut self, code: &str) -> Option<f32> {
+        self.stop_voice();
+        let l = self.map.get(code)?;
+        if !self.silent {
+            audio::play_sound(&l.sound, params(false, VOICE_VOLUME));
+            self.voice = Some(code.to_string());
+        }
+        Some(l.seconds)
+    }
+
+    /// Голос смолкает: его оборвали или запись кончилась.
+    pub fn stop_voice(&mut self) {
+        if let Some(l) = self.voice.take().and_then(|c| self.map.get(&c)) {
+            audio::stop_sound(&l.sound);
         }
     }
 
@@ -186,7 +238,7 @@ impl Sounds {
             audio::stop_sound(&l.sound);
         }
         if let Some(l) = self.map.get(code) {
-            audio::play_sound(&l.sound, params(true, MUSIC_VOLUME));
+            audio::play_sound(&l.sound, params(true, MUSIC_VOLUME * self.duck.0));
         }
     }
 
@@ -194,7 +246,7 @@ impl Sounds {
     /// его последних нот.
     pub fn play_intro(&mut self, code: &str) {
         if let (false, Some(l)) = (self.silent, self.map.get(code)) {
-            audio::play_sound(&l.sound, params(false, MUSIC_VOLUME));
+            audio::play_sound(&l.sound, params(false, MUSIC_VOLUME * self.duck.0));
             self.intro = Some(Intro {
                 code: code.to_string(),
                 level: 1.0,
@@ -218,24 +270,31 @@ impl Sounds {
     /// Ход времени: плавная смена музыки. На паузе не вызывается.
     pub fn tick(&mut self, seconds: f32) {
         self.now += seconds as f64;
+        let ducked = self.duck.tick(self.voice.is_some(), seconds);
+        let volume = MUSIC_VOLUME * self.duck.0;
         if let Some(i) = &mut self.intro {
-            let level = i.tick(seconds / FADE_OUT);
+            let level = i.tick(seconds / FADE_OUT).or(ducked.then_some(i.level));
             if let (Some(level), Some(l)) = (level, self.map.get(&i.code)) {
-                audio::set_sound_volume(&l.sound, level * MUSIC_VOLUME);
+                audio::set_sound_volume(&l.sound, level * volume);
                 if level == 0.0 {
                     audio::stop_sound(&l.sound);
                     self.intro = None;
                 }
             }
         }
-        for change in self.music.tick(seconds / FADE_IN, seconds / FADE_OUT) {
+        let mut changes = self.music.tick(seconds / FADE_IN, seconds / FADE_OUT);
+        if let (true, true, Some((code, level))) = (ducked, changes.is_empty(), &self.music.playing)
+        {
+            changes.push(Change::Volume(code.clone(), *level));
+        }
+        for change in changes {
             let (Change::Start(code) | Change::Volume(code, _) | Change::Stop(code)) = &change;
             let Some(l) = self.map.get(code) else {
                 continue;
             };
             match change {
                 Change::Start(_) => audio::play_sound(&l.sound, params(true, 0.0)),
-                Change::Volume(_, v) => audio::set_sound_volume(&l.sound, v * MUSIC_VOLUME),
+                Change::Volume(_, v) => audio::set_sound_volume(&l.sound, v * volume),
                 Change::Stop(_) => audio::stop_sound(&l.sound),
             }
         }
@@ -250,6 +309,8 @@ impl Sounds {
         }
         self.effects = Slots::default();
         self.intro = None;
+        self.voice = None;
+        self.duck = Duck::default();
         self.music.interrupted();
     }
 
@@ -401,6 +462,19 @@ mod tests {
         i.leaving = true;
         assert_eq!(i.tick(0.75), Some(0.25));
         assert_eq!(i.tick(0.75), Some(0.0));
+    }
+
+    #[test]
+    fn music_goes_down_for_the_voice_and_comes_back() {
+        let mut d = Duck::default();
+        assert!(!d.tick(false, 0.1), "никто не говорит");
+        assert!(d.tick(true, DUCK_SECONDS / 2.0));
+        assert!(d.0 < 1.0 && d.0 > DUCK);
+        d.tick(true, DUCK_SECONDS);
+        assert_eq!(d.0, DUCK);
+        assert!(!d.tick(true, 1.0));
+        d.tick(false, 1.0);
+        assert_eq!(d.0, 1.0);
     }
 
     #[test]

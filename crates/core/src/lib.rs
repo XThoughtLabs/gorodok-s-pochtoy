@@ -8,5 +8,7 @@
 
 pub mod content;
 pub mod game;
+pub mod lines;
 pub mod save;
+pub mod speech;
 pub mod town;

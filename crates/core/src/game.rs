@@ -4,12 +4,17 @@
 //! - движение, открытие сцены и запись снимка это операции с номером и поколением
 //!   сцены; ядро ждёт ровно один итог, чужой и повторный итог отбрасывает;
 //! - на паузе идущее движение считается законченным: тележка стоит у цели;
-//! - пока сцена открывается, целей нет и действия не принимаются.
+//! - пока сцена открывается, целей нет и действия не принимаются;
+//! - говорит кто-то один: очередь речи своя у каждой сцены и начинается, когда сцену
+//!   уже видно ([`Input::Shown`]).
 
 use crate::content::{self, Resident};
+use crate::lines::{self, Line, Speaker};
 use crate::save::Snapshot;
+use crate::speech::{Speech, Talk};
 use crate::town::{self, Point};
-use contract::{Action, Target};
+use contract::{Action, Target, STEPS_PER_SECOND};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -38,6 +43,8 @@ pub struct Op {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpResult {
     Done,
+    /// Реплика без записи голоса: время прошло, слов не было.
+    Silent,
     Cancelled,
     Failed,
 }
@@ -52,6 +59,10 @@ pub enum Input {
     /// Где сейчас едущая тележка. Оболочка шлёт это перед каждым действием.
     CartAt(Point),
     Finished(Op, OpResult),
+    /// Новую сцену уже видно: занавес открыт, на заставке выросла кнопка.
+    Shown,
+    /// Шаг активного времени, 1/60 секунды.
+    Step,
     Pause,
     Resume,
 }
@@ -78,7 +89,14 @@ pub enum Command {
         op: Op,
         path: Vec<Point>,
     },
-    /// Остановить движение: тележка уже там, где говорит [`Game::cart`].
+    /// Сказать реплики подряд; итог один на все. `instead` это короткий звук, если записи
+    /// голоса нет.
+    Say {
+        op: Op,
+        lines: Vec<&'static Line>,
+        instead: Option<&'static str>,
+    },
+    /// Прервать движение или речь. Тележка уже там, где говорит [`Game::cart`].
     Cancel(Op),
     OpenScene {
         op: Op,
@@ -122,8 +140,10 @@ pub struct Game {
     last_op: u32,
     opening: Option<(Op, Scene)>,
     moving: Option<Moving>,
-    /// Дом, у которого тележка встала из-за паузы: откроется при возврате.
-    waiting_house: Option<Resident>,
+    /// Дом, у которого тележка уже стоит: откроется, когда голубь договорит.
+    entering: Option<Resident>,
+    /// Нажата дверь: комната закроется, когда хозяин попрощается.
+    leaving: bool,
     cart: Cart,
     /// Куда ведёт кнопка «играть».
     start_scene: Scene,
@@ -134,11 +154,38 @@ pub struct Game {
     saved: Option<Snapshot>,
     /// Самый первый запуск: снимка ещё не было, на заставке писать нечего.
     first_run: bool,
+    /// Игра продолжается: при запуске снимок был.
+    continued: bool,
     /// Сцена, которую не удалось открыть: для строки в журнале и сообщения родителю.
     failed_scene: Option<Scene>,
     /// Счётчики нажатий: звуки идут по очереди.
     turns: Turns,
+    speech: Speech,
+    /// Сцену уже видно, можно говорить.
+    shown: bool,
+    /// Голубь уже поздоровался на площади после запуска.
+    greeted: bool,
+    /// Сколько раз звучала каждая фраза: варианты идут по очереди.
+    said: HashMap<String, usize>,
+    /// Шаги активного времени от начала сцены.
+    clock: u64,
+    /// Шаги тишины без единого нажатия и шаг, на котором прозвучит подсказка.
+    idle: u32,
+    next_hint: u32,
+    /// Подряд идущие нажатия на одного героя: кто, сколько, когда было последнее.
+    pokes: Option<(Speaker, u32, u64)>,
+    /// Когда в последний раз звучало «Поехали!».
+    set_off: Option<u64>,
 }
+
+/// После стольких нажатий подряд герой ворчит.
+const POKES: u32 = 3;
+/// Нажатия с большим перерывом уже не подряд.
+const POKES_APART: u64 = 5 * STEPS_PER_SECOND as u64;
+/// Через сколько тишины голубь на заставке зовёт ещё раз. Каждый раз вдвое реже.
+const TITLE_HINT: u32 = 12 * STEPS_PER_SECOND;
+/// «Поехали!» не чаще, чем раз в столько шагов.
+const SET_OFF_APART: u64 = 10 * STEPS_PER_SECOND as u64;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Turns {
@@ -176,15 +223,26 @@ impl Game {
             last_op: 0,
             opening: None,
             moving: None,
-            waiting_house: None,
+            entering: None,
+            leaving: false,
             cart,
             start_scene: house.map_or(Scene::Square, Scene::House),
             paused: false,
             saving: None,
             saved: snapshot,
             first_run: snapshot.is_none(),
+            continued: snapshot.is_some(),
             failed_scene: None,
             turns: Turns::default(),
+            speech: Speech::default(),
+            shown: false,
+            greeted: false,
+            said: HashMap::new(),
+            clock: 0,
+            idle: 0,
+            next_hint: TITLE_HINT,
+            pokes: None,
+            set_off: None,
         }
     }
 
@@ -206,6 +264,11 @@ impl Game {
 
     pub fn failed_scene(&self) -> Option<Scene> {
         self.failed_scene
+    }
+
+    /// Попала ли точка площади в тележку с голубем.
+    pub fn on_pigeon(&self, p: Point) -> bool {
+        self.scene == Scene::Square && town::on_pigeon(self.cart.at, p)
     }
 
     /// На что сейчас можно нажать. Считается из состояния, другого списка нет.
@@ -246,7 +309,13 @@ impl Game {
             Input::Action(Action::Transfer { .. }) => {}
             Input::GoTo(p) => {
                 if self.accepts(town::GROUND) {
-                    self.drive(town::standable(p), None, &mut out);
+                    self.idle = 0;
+                    if self.on_pigeon(p) {
+                        self.poke(Speaker::Pigeon, content::PIGEON_NOTE, &mut out);
+                    } else {
+                        self.pokes = None;
+                        self.drive(town::standable(p), None, &mut out);
+                    }
                 }
             }
             Input::CartAt(p) => {
@@ -255,28 +324,148 @@ impl Game {
                 }
             }
             Input::Finished(op, result) => self.finished(op, result, &mut out),
+            Input::Shown => {
+                if self.opening.is_none() && !self.shown {
+                    self.shown = true;
+                    self.greet(&mut out);
+                }
+            }
+            Input::Step => self.step(&mut out),
             Input::Pause => {
                 if !self.paused {
                     self.paused = true;
                     if let Some(m) = self.moving.take() {
                         self.cart = m.goal;
-                        self.waiting_house = m.house;
+                        self.entering = m.house;
                         out.push(Command::Cancel(m.op));
                     }
+                    out.extend(self.speech.pause().map(Command::Cancel));
                 }
                 // И при повторе: так закрытие свёрнутой игры повторяет сорвавшуюся запись.
                 self.save(&mut out);
             }
-            Input::Resume => {
-                if self.paused {
-                    self.paused = false;
-                    if let Some(r) = self.waiting_house.take() {
-                        self.open(Scene::House(r), &mut out);
-                    }
-                }
+            Input::Resume => self.paused = false,
+        }
+        self.settle(&mut out);
+        out
+    }
+
+    /// Что ждало конца речи, то и происходит; потом говорит следующий.
+    fn settle(&mut self, out: &mut Vec<Command>) {
+        if self.paused || self.opening.is_some() {
+            return;
+        }
+        if self.speech.quiet() {
+            if let Some(r) = self.entering.take() {
+                self.open(Scene::House(r), out);
+            } else if self.leaving {
+                self.open(Scene::Square, out);
             }
         }
-        out
+        if !self.shown {
+            return;
+        }
+        if let Some(talk) = self.speech.take_next() {
+            let op = self.op();
+            out.push(Command::Say {
+                op,
+                lines: talk.lines.clone(),
+                instead: talk.instead,
+            });
+            self.speech.started(op, talk);
+        }
+    }
+
+    /// Шаг времени: подсказка после долгой тишины.
+    fn step(&mut self, out: &mut Vec<Command>) {
+        if self.paused || !self.shown || self.opening.is_some() {
+            return;
+        }
+        self.clock += 1;
+        if !self.speech.quiet() || self.moving.is_some() {
+            return;
+        }
+        self.idle += 1;
+        if self.idle < self.next_hint {
+            return;
+        }
+        self.idle = 0;
+        self.next_hint *= 2;
+        if self.scene == Scene::Title {
+            self.say("golub-zastavka", None, out);
+        }
+    }
+
+    /// Первые слова сцены.
+    fn greet(&mut self, out: &mut Vec<Command>) {
+        match self.scene {
+            Scene::Title if self.first_run => {
+                self.say("golub-znakomstvo", None, out);
+                // «Привет!» голубь уже сказал, поэтому дальше сразу второй вариант.
+                self.said.insert("golub-zastavka".to_string(), 1);
+                self.then("golub-zastavka");
+            }
+            Scene::Title => self.say("golub-zastavka", None, out),
+            Scene::Square => {
+                if !self.greeted && self.continued {
+                    self.say("golub-snova", None, out);
+                }
+                self.greeted = true;
+            }
+            Scene::House(r) => self.say(&format!("{}-gosti", r.code()), None, out),
+        }
+    }
+
+    /// Следующий вариант фразы.
+    fn talk(&mut self, code: &str, instead: Option<&'static str>) -> Talk {
+        let variants = lines::variants(code);
+        let turn = self.said.entry(code.to_string()).or_default();
+        let line = variants.get(*turn % variants.len().max(1)).copied();
+        *turn += 1;
+        Talk {
+            lines: line.into_iter().collect(),
+            instead,
+        }
+    }
+
+    /// Фраза в ответ на событие.
+    fn say(&mut self, code: &str, instead: Option<&'static str>, out: &mut Vec<Command>) {
+        let talk = self.talk(code, instead);
+        out.extend(self.speech.say(talk).map(Command::Cancel));
+    }
+
+    /// Фраза вслед за уже сказанной.
+    fn then(&mut self, code: &str) {
+        let talk = self.talk(code, None);
+        self.speech.then(talk);
+    }
+
+    /// Нажатие на героя: он радуется, а после трёх подряд ворчит.
+    fn poke(&mut self, who: Speaker, sound: &'static str, out: &mut Vec<Command>) {
+        out.push(Command::React(match who {
+            Speaker::Pigeon => Actor::Pigeon,
+            Speaker::Resident(r) => Actor::Resident(r),
+        }));
+        let grumble = format!("{}-vorchit", who.code());
+        // Пока герой ворчит, новые нажатия не считаются: он договорит.
+        if self.speech.saying(&grumble) {
+            return;
+        }
+        let count = match self.pokes {
+            Some((w, n, at)) if w == who && self.clock - at <= POKES_APART => n + 1,
+            _ => 1,
+        };
+        if count < POKES {
+            self.pokes = Some((who, count, self.clock));
+            if who == Speaker::Resident(Resident::Lenivets) && self.scene == Scene::Square {
+                self.say("lenivets-dnyom", Some(sound), out);
+            } else {
+                out.push(Command::Sound(sound));
+            }
+        } else {
+            self.pokes = None;
+            self.say(&grumble, Some(sound), out);
+        }
     }
 
     fn accepts(&self, id: contract::TargetId) -> bool {
@@ -287,6 +476,8 @@ impl Game {
         if !self.accepts(id) {
             return;
         }
+        self.idle = 0;
+        let before = self.pokes.take();
         let mut answer = |actor, sound| {
             out.push(Command::React(actor));
             out.push(Command::Sound(sound));
@@ -297,7 +488,10 @@ impl Game {
                 self.open(self.start_scene, out);
             }
             Scene::Square => match id {
-                town::POST => answer(Actor::Pigeon, content::PIGEON_NOTE),
+                town::POST => {
+                    self.pokes = before;
+                    self.poke(Speaker::Pigeon, content::PIGEON_NOTE, out);
+                }
                 town::FOUNTAIN => answer(
                     Actor::Fountain,
                     next(&content::FOUNTAIN, &mut self.turns.fountain),
@@ -306,21 +500,30 @@ impl Game {
                 town::BELL => answer(Actor::Bell, next(&content::BELL, &mut self.turns.bell)),
                 _ => {
                     let Some(r) = town::house_of(id) else { return };
-                    if r.at_home_by_day() {
+                    if !r.at_home_by_day() {
+                        // Днём ленивец дремлет, тележка к нему не едет.
+                        self.pokes = before;
+                        self.poke(Speaker::Resident(r), content::YAWN, out);
+                    } else if self.entering == Some(r) {
+                        // Второе нажатие: ждать, пока голубь договорит, не нужно.
+                        self.open(Scene::House(r), out);
+                    } else {
                         answer(Actor::Resident(r), r.note());
                         self.drive(town::house_stop(r), Some(r), out);
-                    } else {
-                        // Днём ленивец только зевает, тележка к нему не едет.
-                        answer(Actor::Resident(r), content::YAWN);
                     }
                 }
             },
             Scene::House(r) => match id {
+                town::DOOR if self.leaving => self.open(Scene::Square, out),
                 town::DOOR => {
-                    out.push(Command::Sound(content::DOOR));
-                    self.open(Scene::Square, out);
+                    answer(Actor::Resident(r), content::DOOR);
+                    self.leaving = true;
+                    self.say(&format!("{}-poka", r.code()), None, out);
                 }
-                _ => answer(Actor::Resident(r), r.note()),
+                _ => {
+                    self.pokes = before;
+                    self.poke(Speaker::Resident(r), r.note(), out);
+                }
             },
         }
     }
@@ -337,6 +540,7 @@ impl Game {
         if let Some(m) = self.moving.take() {
             out.push(Command::Cancel(m.op));
         }
+        self.entering = None;
         if self.cart.at.distance(goal) < 1.0 {
             self.cart.at = goal;
             self.arrived(house, out);
@@ -360,11 +564,21 @@ impl Game {
             out.push(Command::Sound(next(&content::CART, &mut self.turns.cart)));
         }
         out.push(Command::Move { op, path });
+        let long_ago = self
+            .set_off
+            .is_none_or(|at| self.clock - at >= SET_OFF_APART);
+        if long_ago && self.speech.quiet() {
+            self.set_off = Some(self.clock);
+            self.say("golub-poehali", None, out);
+        }
     }
 
     fn arrived(&mut self, house: Option<Resident>, out: &mut Vec<Command>) {
         match house {
-            Some(r) => self.open(Scene::House(r), out),
+            Some(r) => {
+                self.entering = Some(r);
+                self.say("golub-priehali", None, out);
+            }
             None => self.save(out),
         }
     }
@@ -375,7 +589,15 @@ impl Game {
             self.cart = m.goal;
             out.push(Command::Cancel(m.op));
         }
-        self.waiting_house = None;
+        out.extend(self.speech.clear().map(Command::Cancel));
+        self.entering = None;
+        self.leaving = false;
+        self.shown = false;
+        self.pokes = None;
+        self.set_off = None;
+        self.clock = 0;
+        self.idle = 0;
+        self.next_hint = TITLE_HINT;
         self.generation += 1;
         let op = self.op();
         self.opening = Some((op, scene));
@@ -397,7 +619,7 @@ impl Game {
             }
             return;
         }
-        if op.generation != self.generation {
+        if op.generation != self.generation || self.speech.finished(op) {
             return;
         }
         if let Some((_, scene)) = self.opening.filter(|(o, _)| *o == op) {
@@ -461,6 +683,9 @@ mod tests {
         fail_save: bool,
         /// Не отвечать на команды: итог пошлёт сама проверка.
         manual: bool,
+        /// Реплики длятся, пока проверка не скажет [`Shell::hush`]. Иначе записей нет.
+        talking: bool,
+        speaking: Option<Op>,
     }
 
     impl Shell {
@@ -473,6 +698,8 @@ mod tests {
                 fail_scene: None,
                 fail_save: false,
                 manual: false,
+                talking: false,
+                speaking: None,
             };
             let first = s.game.begin();
             s.run(first);
@@ -490,12 +717,15 @@ mod tests {
         fn run(&mut self, commands: Vec<Command>) {
             for c in commands {
                 self.log.push(c.clone());
-                if self.manual {
+                if self.manual && !matches!(c, Command::Say { .. }) {
                     continue;
                 }
                 match c {
                     Command::Move { op, .. } => self.moving = Some(op),
-                    Command::Cancel(_) => self.moving = None,
+                    Command::Cancel(op) => {
+                        self.moving.take_if(|o| *o == op);
+                        self.speaking.take_if(|o| *o == op);
+                    }
                     Command::OpenScene { op, scene } => {
                         let r = if self.fail_scene == Some(scene) {
                             OpResult::Failed
@@ -503,6 +733,16 @@ mod tests {
                             OpResult::Done
                         };
                         self.send(Input::Finished(op, r));
+                        if r == OpResult::Done {
+                            self.send(Input::Shown);
+                        }
+                    }
+                    Command::Say { op, .. } => {
+                        if self.talking {
+                            self.speaking = Some(op);
+                        } else {
+                            self.send(Input::Finished(op, OpResult::Silent));
+                        }
                     }
                     Command::Save { op, snapshot } => {
                         let r = if self.fail_save {
@@ -531,9 +771,59 @@ mod tests {
             self.tap(town::house_target(r));
         }
 
+        fn last_move(&self) -> Op {
+            let moves = self.log.iter().rev().find_map(|c| match c {
+                Command::Move { op, .. } => Some(*op),
+                _ => None,
+            });
+            moves.expect("нет движения")
+        }
+
         fn arrive(&mut self) {
             let op = self.moving.take().expect("тележка не едет");
             self.send(Input::Finished(op, OpResult::Done));
+        }
+
+        /// Игра с голосом с самой заставки.
+        fn with_voice(snapshot: Option<Snapshot>) -> Shell {
+            let mut s = Shell::new(snapshot);
+            s.talking = true;
+            s.game = Game::new(snapshot);
+            s.log.clear();
+            let first = s.game.begin();
+            s.run(first);
+            s
+        }
+
+        /// Площадь с голосом, где всё уже сказано.
+        fn talking_square() -> Shell {
+            let mut s = Shell::on_square();
+            s.talking = true;
+            s
+        }
+
+        /// Герой договорил.
+        fn hush(&mut self) {
+            let op = self.speaking.take().expect("никто не говорит");
+            self.send(Input::Finished(op, OpResult::Done));
+        }
+
+        /// Коды всех прозвучавших реплик по порядку.
+        fn lines(&self) -> Vec<&'static str> {
+            self.log
+                .iter()
+                .filter_map(|c| match c {
+                    Command::Say { lines, .. } => Some(lines.iter().map(|l| l.code.as_str())),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        }
+
+        fn steps(&mut self, n: u32) {
+            for _ in 0..n {
+                self.send(Input::Step);
+            }
         }
 
         fn sounds(&self) -> Vec<&'static str> {
@@ -562,7 +852,6 @@ mod tests {
     fn tap_on_the_ground_moves_the_cart_there() {
         let mut s = Shell::on_square();
         s.send(Input::GoTo(Point::new(1385.0, 500.0)));
-        assert!(matches!(s.log.last(), Some(Command::Move { .. })));
         s.arrive();
         let cart = s.game.cart();
         assert_eq!((cart.at, cart.left), (Point::new(1385.0, 500.0), false));
@@ -599,11 +888,417 @@ mod tests {
     }
 
     #[test]
-    fn sloth_only_yawns_by_day() {
+    fn sloth_only_mumbles_by_day() {
         let mut s = Shell::on_square();
-        s.house(Resident::Lenivets);
-        assert_eq!(s.sounds(), [content::YAWN]);
+        for _ in 0..3 {
+            s.house(Resident::Lenivets);
+        }
+        assert_eq!(
+            s.lines(),
+            ["lenivets-dnyom-1", "lenivets-dnyom-2", "lenivets-vorchit-1"]
+        );
+        // Без записи голоса вместо слов зевок.
+        for c in &s.log {
+            if let Command::Say { instead, .. } = c {
+                assert_eq!(*instead, Some(content::YAWN));
+            }
+        }
         assert!(s.moving.is_none());
+    }
+
+    #[test]
+    fn first_launch_introduces_the_pigeon_and_the_next_ones_only_call_to_play() {
+        let mut s = Shell::with_voice(None);
+        assert_eq!(s.lines(), ["golub-znakomstvo"]);
+        s.hush();
+        assert_eq!(s.lines()[1..], ["golub-zastavka-2"]);
+        s.hush();
+        s.tap(town::PLAY);
+        assert_eq!(s.lines().len(), 2, "в первый раз «ещё раз» не говорят");
+
+        let kept = *s.saved.last().expect("есть снимок");
+        let mut again = Shell::with_voice(Some(kept));
+        assert_eq!(again.lines(), ["golub-zastavka-1"]);
+        again.tap(town::PLAY);
+        assert_eq!(again.lines()[1..], ["golub-snova"]);
+        again.hush();
+        again.house(Resident::Enot);
+        again.hush();
+        again.arrive();
+        again.hush();
+        again.tap(town::DOOR);
+        again.tap(town::DOOR);
+        assert_eq!(again.game.scene(), Scene::Square);
+        let snova = again
+            .lines()
+            .iter()
+            .filter(|l| **l == "golub-snova")
+            .count();
+        assert_eq!(snova, 1, "здоровается один раз");
+    }
+
+    #[test]
+    fn title_calls_again_in_silence_and_more_and_more_rarely() {
+        let mut s = Shell::new(Some(Snapshot {
+            house: None,
+            cart_x: 580.0,
+            cart_y: 600.0,
+            cart_left: false,
+        }));
+        assert_eq!(s.lines(), ["golub-zastavka-1"]);
+        s.steps(TITLE_HINT - 1);
+        assert_eq!(s.lines().len(), 1);
+        s.steps(1);
+        assert_eq!(s.lines()[1..], ["golub-zastavka-2"]);
+        s.steps(2 * TITLE_HINT - 1);
+        assert_eq!(s.lines().len(), 2);
+        s.steps(1);
+        assert_eq!(s.lines().len(), 3);
+        s.send(Input::Pause);
+        s.steps(100 * TITLE_HINT);
+        assert_eq!(s.lines().len(), 3, "на паузе время стоит");
+    }
+
+    #[test]
+    fn trip_to_a_house_is_told_from_the_start_to_the_goodbye() {
+        for r in Resident::ALL.into_iter().filter(|r| r.at_home_by_day()) {
+            let mut s = Shell::talking_square();
+            s.house(r);
+            assert_eq!(s.lines(), ["golub-poehali-1"]);
+            s.arrive();
+            assert_eq!(s.lines()[1..], ["golub-priehali-1"]);
+            assert_eq!(s.game.scene(), Scene::Square, "голубь договорит");
+            s.hush();
+            assert_eq!(s.game.scene(), Scene::House(r));
+            assert_eq!(s.lines()[2..], [format!("{}-gosti", r.code())]);
+            s.tap(town::DOOR);
+            assert_eq!(s.lines()[3..], [format!("{}-poka", r.code())]);
+            assert_eq!(s.game.scene(), Scene::House(r), "хозяин договорит");
+            s.hush();
+            assert_eq!(s.game.scene(), Scene::Square);
+        }
+    }
+
+    #[test]
+    fn second_tap_does_not_wait_for_the_end_of_the_phrase() {
+        let mut s = Shell::talking_square();
+        s.house(Resident::Kot);
+        s.arrive();
+        s.house(Resident::Kot);
+        assert_eq!(s.game.scene(), Scene::House(Resident::Kot));
+        s.tap(town::DOOR);
+        s.tap(town::DOOR);
+        assert_eq!(s.game.scene(), Scene::Square);
+        assert!(s.game.speech.quiet(), "в новой сцене прежних слов нет");
+    }
+
+    #[test]
+    fn new_goal_while_the_pigeon_speaks_at_the_door_drives_on() {
+        let mut s = Shell::talking_square();
+        s.house(Resident::Kot);
+        s.arrive();
+        s.send(Input::GoTo(Point::new(1385.0, 500.0)));
+        s.hush();
+        assert_eq!(s.game.scene(), Scene::Square);
+        s.arrive();
+        assert_eq!(s.game.scene(), Scene::Square);
+        assert_eq!(s.game.cart().at, Point::new(1385.0, 500.0));
+    }
+
+    #[test]
+    fn pause_at_the_door_opens_the_house_at_the_return() {
+        for enter in [true, false] {
+            let mut s = Shell::talking_square();
+            s.house(Resident::Kot);
+            s.arrive();
+            if !enter {
+                s.hush();
+                s.tap(town::DOOR);
+            }
+            let before = s.game.scene();
+            s.send(Input::Pause);
+            assert!(s.speaking.is_none(), "на паузе тихо");
+            assert_eq!(s.game.scene(), before);
+            s.send(Input::Resume);
+            let after = match enter {
+                true => Scene::House(Resident::Kot),
+                false => Scene::Square,
+            };
+            assert_eq!(s.game.scene(), after);
+        }
+    }
+
+    #[test]
+    fn set_off_phrase_is_not_repeated_at_every_tap() {
+        let mut s = Shell::on_square();
+        let there = Point::new(1385.0, 500.0);
+        let back = Point::new(740.0, 378.0);
+        for goal in [there, back, there, back] {
+            s.send(Input::GoTo(goal));
+            s.arrive();
+        }
+        assert_eq!(s.lines(), ["golub-poehali-1"]);
+        s.steps(SET_OFF_APART as u32);
+        s.send(Input::GoTo(there));
+        assert_eq!(s.lines(), ["golub-poehali-1", "golub-poehali-2"]);
+    }
+
+    /// Нажимает на героя и возвращает, что он за это сказал.
+    fn poked(s: &mut Shell, who: Speaker) -> Vec<&'static str> {
+        let before = s.lines().len();
+        match who {
+            Speaker::Pigeon => s.tap(town::POST),
+            Speaker::Resident(Resident::Lenivets) => s.house(Resident::Lenivets),
+            Speaker::Resident(_) => s.tap(town::HOST),
+        }
+        s.lines().split_off(before)
+    }
+
+    #[test]
+    fn every_hero_grumbles_after_three_taps_in_turn() {
+        let heroes = Resident::ALL.map(Speaker::Resident);
+        for who in heroes.into_iter().chain([Speaker::Pigeon]) {
+            let mut s = Shell::on_square();
+            if let Speaker::Resident(r) = who {
+                if r.at_home_by_day() {
+                    s.house(r);
+                    s.arrive();
+                }
+            }
+            for turn in [1, 2, 3, 1] {
+                for tap in 1..POKES {
+                    let said = poked(&mut s, who);
+                    let quiet = said.iter().all(|l| l.contains("-dnyom-"));
+                    assert!(quiet, "{who:?}, нажатие {tap}: {said:?}");
+                }
+                let grumble = format!("{}-vorchit-{turn}", who.code());
+                assert_eq!(poked(&mut s, who), [grumble]);
+            }
+        }
+    }
+
+    /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
+    const NO_PLACE_YET: &[&str] = &[
+        "golub-utro",
+        "golub-pisma",
+        "golub-eshchyo",
+        "golub-zhdyom-pismo",
+        "golub-komu-enot",
+        "golub-komu-belka",
+        "golub-komu-yozh",
+        "golub-komu-kot",
+        "golub-komu-drakonchik",
+        "golub-zhdyom-doroga",
+        "golub-marka",
+        "golub-podarok",
+        "golub-albom",
+        "golub-gulyaem",
+        "golub-pochta",
+        "golub-zhdyom-gulyaem",
+        "golub-knopka",
+        "golub-idi-v-ugut",
+        "golub-zanyat-on",
+        "golub-zanyat-ona",
+        "golub-kuznechik",
+        "golub-orehi",
+        "golub-shesterenka",
+        "golub-pirog",
+        "golub-okoshko",
+        "golub-vecher",
+        "golub-poka",
+        "enot-pismo",
+        "enot-ne-mne",
+        "enot-prosba",
+        "enot-raund",
+        "enot-mimo",
+        "enot-uspeh",
+        "enot-spasibo",
+        "enot-poigraem",
+        "enot-sad-start",
+        "enot-sad-tsvetyot",
+        "enot-sad-vesyolyy",
+        "enot-sad-podskazka",
+        "enot-sad-pomoshch",
+        "enot-sad-konets",
+        "enot-shalost",
+        "enot-ne-hochetsya",
+        "enot-ne-budu",
+        "enot-oy",
+        "belka-pismo",
+        "belka-ne-mne",
+        "belka-prosba",
+        "belka-raund",
+        "belka-mimo",
+        "belka-uspeh",
+        "belka-spasibo",
+        "belka-poigraem",
+        "belka-oreh-start",
+        "belka-schet",
+        "belka-oreh-podskazka",
+        "belka-oreh-pomoshch",
+        "belka-oreh-konets",
+        "belka-shalost",
+        "belka-ne-hochetsya",
+        "belka-ne-budu",
+        "belka-oy",
+        "yozh-pismo",
+        "yozh-ne-mne",
+        "yozh-prosba-fontan",
+        "yozh-prosba-karusel",
+        "yozh-prosba-chasy",
+        "yozh-raund",
+        "yozh-mimo-bolshaya",
+        "yozh-mimo-malenkaya",
+        "yozh-uspeh",
+        "yozh-gotovo-fontan",
+        "yozh-gotovo-karusel",
+        "yozh-gotovo-chasy",
+        "yozh-spasibo",
+        "yozh-poigraem",
+        "yozh-karusel-start",
+        "yozh-karusel-bystree",
+        "yozh-karusel-pomoshch",
+        "yozh-karusel-konets",
+        "yozh-shalost",
+        "yozh-ne-hochetsya",
+        "yozh-ne-budu",
+        "yozh-oy",
+        "kot-pismo",
+        "kot-ne-mne",
+        "kot-prosba",
+        "kot-raund",
+        "kot-mimo",
+        "kot-uspeh",
+        "kot-spasibo",
+        "kot-poigraem",
+        "kot-pirozhki-start",
+        "kot-schet",
+        "kot-pirozhki-rano",
+        "kot-pirozhki-podskazka",
+        "kot-pirozhki-pomoshch",
+        "kot-pirozhki-konets",
+        "kot-shalost",
+        "kot-ne-hochetsya",
+        "kot-ne-budu",
+        "kot-oy",
+        "drakonchik-pismo",
+        "drakonchik-ne-mne",
+        "drakonchik-prosba",
+        "drakonchik-spasibo",
+        "drakonchik-poigraem",
+        "drakonchik-shar-start",
+        "drakonchik-schet",
+        "drakonchik-shar-podskazka",
+        "drakonchik-shar-pomoshch",
+        "drakonchik-shar-konets",
+        "drakonchik-shalost",
+        "drakonchik-ne-hochetsya",
+        "drakonchik-ne-budu",
+        "drakonchik-oy",
+        "lenivets-vstrecha",
+        "lenivets-okoshki",
+        "lenivets-pogaslo",
+        "lenivets-konets",
+        "lenivets-poigraem",
+        "lenivets-podushki-start",
+        "lenivets-schet",
+        "lenivets-podushki-podskazka",
+        "lenivets-podushki-pomoshch",
+        "lenivets-podushki-konets",
+        "lenivets-shalost",
+        "lenivets-ne-hochetsya",
+        "lenivets-ne-budu",
+        "lenivets-oy",
+    ];
+
+    /// Все реплики, которые прозвучали в пробежке по всем местам игры.
+    fn everything_said() -> std::collections::BTreeSet<&'static str> {
+        let mut said = std::collections::BTreeSet::new();
+        let mut first = Shell::new(None);
+        first.steps(4 * TITLE_HINT);
+        first.tap(town::PLAY);
+        said.extend(first.lines());
+        let mut s = Shell::new(first.saved.last().copied());
+        s.steps(4 * TITLE_HINT);
+        s.tap(town::PLAY);
+        for round in 0..3 {
+            for r in Resident::ALL.into_iter().filter(|r| r.at_home_by_day()) {
+                s.steps(SET_OFF_APART as u32);
+                s.house(r);
+                s.arrive();
+                for _ in 0..3 * (round + 1) {
+                    s.tap(town::HOST);
+                }
+                s.tap(town::DOOR);
+            }
+            for _ in 0..POKES {
+                s.house(Resident::Lenivets);
+            }
+            for _ in 0..POKES {
+                s.tap(town::POST);
+            }
+        }
+        said.extend(s.lines());
+        said
+    }
+
+    #[test]
+    fn every_line_has_its_place_in_the_game() {
+        let said = everything_said();
+        let waits = |code: &str| {
+            let phrase = code.trim_end_matches(|c: char| c.is_ascii_digit());
+            NO_PLACE_YET.contains(&phrase.trim_end_matches('-'))
+        };
+        for l in lines::all() {
+            let sounds = said.contains(l.code.as_str());
+            assert!(sounds || waits(&l.code), "реплике {} нет места", l.code);
+            assert!(!(sounds && waits(&l.code)), "{} уже звучит", l.code);
+        }
+    }
+
+    #[test]
+    fn grumble_is_not_cut_by_more_taps_and_needs_taps_in_a_row() {
+        let mut s = Shell::talking_square();
+        for _ in 0..10 {
+            s.tap(town::POST);
+        }
+        assert_eq!(s.lines(), ["golub-vorchit-1"], "договаривает");
+        s.hush();
+        // Между нажатиями на голубя нажат колокол: уже не подряд.
+        for id in [town::POST, town::POST, town::BELL, town::POST] {
+            s.tap(id);
+        }
+        assert_eq!(s.lines().len(), 1);
+        // Долгий перерыв тоже не подряд.
+        s.tap(town::POST);
+        s.steps(POKES_APART as u32 + 1);
+        s.tap(town::POST);
+        assert_eq!(s.lines().len(), 1);
+    }
+
+    #[test]
+    fn tap_on_the_cart_is_a_tap_on_the_pigeon() {
+        let mut s = Shell::on_square();
+        let at = s.game.cart().at;
+        for _ in 0..3 {
+            s.send(Input::GoTo(Point::new(at.x + 20.0, at.y - 120.0)));
+        }
+        assert!(s.moving.is_none(), "тележка стоит");
+        assert_eq!(s.lines(), ["golub-vorchit-1"]);
+        assert_eq!(s.sounds(), [content::PIGEON_NOTE; 2]);
+    }
+
+    #[test]
+    fn speech_starts_only_when_the_scene_is_seen() {
+        let mut game = Game::new(None);
+        let Some(Command::OpenScene { op, .. }) = game.begin().last().cloned() else {
+            panic!("нет перехода")
+        };
+        let says = |c: &[Command]| c.iter().any(|c| matches!(c, Command::Say { .. }));
+        assert!(!says(&game.handle(Input::Finished(op, OpResult::Done))));
+        assert!(!says(&game.handle(Input::Step)));
+        assert!(says(&game.handle(Input::Shown)));
+        assert!(!says(&game.handle(Input::Shown)), "повтор ничего не меняет");
     }
 
     #[test]
@@ -673,9 +1368,7 @@ mod tests {
         let mut s = Shell::on_square();
         s.manual = true;
         s.house(Resident::Enot);
-        let Some(Command::Move { op, .. }) = s.log.last().cloned() else {
-            panic!("нет движения")
-        };
+        let op = s.last_move();
         s.send(Input::Finished(op, OpResult::Done));
         let Some(Command::OpenScene { op, .. }) = s.log.last().cloned() else {
             panic!("нет перехода")
@@ -798,17 +1491,11 @@ mod tests {
                 _ => None,
             })
         };
-        let move_op = |log: &[Command]| {
-            log.iter().rev().find_map(|c| match c {
-                Command::Move { op, .. } => Some(*op),
-                _ => None,
-            })
-        };
-        s.send(Input::GoTo(Point::new(585.0, 500.0)));
-        s.send(Input::Finished(move_op(&s.log).unwrap(), OpResult::Done));
+        s.send(Input::GoTo(Point::new(740.0, 378.0)));
+        s.send(Input::Finished(s.last_move(), OpResult::Done));
         let first = save_op(&s.log).unwrap();
         s.send(Input::GoTo(Point::new(1385.0, 500.0)));
-        s.send(Input::Finished(move_op(&s.log).unwrap(), OpResult::Done));
+        s.send(Input::Finished(s.last_move(), OpResult::Done));
         assert_eq!(save_op(&s.log), Some(first), "вторая запись ждёт первую");
         s.send(Input::Finished(first, OpResult::Done));
         let Some(Command::Save { snapshot, .. }) = s.log.last() else {

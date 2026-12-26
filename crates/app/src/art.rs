@@ -18,6 +18,9 @@ pub mod anim {
     pub const WALK: &str = "idyot";
     pub const TALK: &str = "govorit";
     pub const DOZE: &str = "dremlet";
+    /// Лицо, с которым герой говорит, и лицо, когда он ворчит.
+    pub const CALM_FACE: &str = "spokoynoe";
+    pub const CROSS_FACE: &str = "nadulsya";
 }
 
 pub struct Bell {
@@ -145,9 +148,9 @@ pub async fn load_pigeon(manifest: &Manifest) -> Result<PuppetSprite, String> {
 /// Движения, без которых герой не выйдет ни в заставку, ни на площадь.
 pub fn needed_animations(r: Option<Resident>) -> &'static [&'static str] {
     match r {
-        None => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::WALK],
+        None => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::WALK, anim::TALK],
         Some(Resident::Lenivets) => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::TALK, anim::DOZE],
-        Some(_) => &[anim::IDLE, anim::HAPPY, anim::WAVE],
+        Some(_) => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::TALK],
     }
 }
 

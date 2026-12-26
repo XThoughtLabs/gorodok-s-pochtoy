@@ -10,6 +10,7 @@
 mod gorodok;
 mod kukla;
 mod pixels;
+mod repliki;
 
 use kit::assets::Manifest;
 use std::path::{Path, PathBuf};
@@ -83,6 +84,7 @@ fn run(src: &Path, out: &Path) -> Result<(), String> {
 
     make_dir(&out.join("fony"))?;
     gorodok::run(src, out, &mut manifest)?;
+    repliki::run(src, out, &mut manifest)?;
 
     write_json(&out.join("manifest.json"), &manifest)?;
     println!("Готово: {}", out.display());

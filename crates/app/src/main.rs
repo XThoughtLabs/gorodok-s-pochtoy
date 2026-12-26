@@ -15,6 +15,7 @@ mod journal;
 mod motion;
 mod title;
 mod view;
+mod voice;
 mod zastavka;
 
 use art::{Loading, Town};
@@ -22,6 +23,7 @@ use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
 use gorodok_core::game::{Command, Game, Input, Op, OpResult, Scene};
+use gorodok_core::lines;
 use gorodok_core::town::{self, Point};
 use journal::Journal;
 use kit::assets::{self, Manifest};
@@ -37,6 +39,7 @@ use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride};
 use std::time::{Duration, Instant};
 use title::Title;
+use voice::Voice;
 
 /// Цвет до загрузки картинок: заставка выходит из этой же темноты.
 const BACKDROP: Color = Color::new(24.0 / 255.0, 16.0 / 255.0, 44.0 / 255.0, 1.0);
@@ -126,6 +129,30 @@ async fn twice<T>(mut load: impl AsyncFnMut() -> Result<T, String>) -> Result<T,
     }
 }
 
+/// Загружает запись голоса, если она есть в игре, и начинает реплику, которая ждала.
+async fn begin_line(shell: &mut Shell) {
+    let Some(line) = shell.voice.due() else {
+        return;
+    };
+    if shell.manifest.sounds.contains_key(&line.code) {
+        add_sound(
+            &mut shell.sounds,
+            &shell.manifest,
+            &line.code,
+            &mut shell.journal,
+        )
+        .await;
+    }
+    let recorded = shell.sounds.play_voice(&line.code);
+    let mark = if recorded.is_some() {
+        ""
+    } else {
+        ", zapisi net"
+    };
+    shell.journal.line(&format!("replika {}{mark}", line.code));
+    shell.voice.begin(recorded);
+}
+
 /// Добавляет звук из файлов игры. Без звука игра идёт дальше.
 async fn add_sound(sounds: &mut Sounds, manifest: &Manifest, code: &str, journal: &mut Journal) {
     if sounds.has(code) {
@@ -211,6 +238,9 @@ struct Shell {
     ripple: Option<Ripple>,
     pressed: Option<TargetId>,
     sounds: Sounds,
+    voice: Voice,
+    /// Ядру уже сказано, что новую сцену видно.
+    told_shown: bool,
     store: Store,
     save_failed: bool,
     journal: Journal,
@@ -273,10 +303,21 @@ impl Shell {
             Command::Move { op, path } => {
                 self.ride = Some(Ride::new(op, self.game.cart(), path));
             }
+            Command::Say { op, lines, instead } => {
+                let recorded = lines
+                    .iter()
+                    .any(|l| self.manifest.sounds.contains_key(&l.code));
+                if let (false, Some(code)) = (recorded, instead) {
+                    self.sounds.play(code, 0.9);
+                }
+                self.voice.say(op, lines);
+            }
             Command::Cancel(op) => {
                 self.ride.take_if(|r| r.op == op);
+                self.voice.cancel(op, &mut self.sounds);
             }
             Command::OpenScene { op, scene } => {
+                self.told_shown = false;
                 self.curtain = Curtain::Closing {
                     op,
                     scene,
@@ -330,6 +371,13 @@ impl Shell {
                 self.sounds.remove(code);
             }
         }
+        let host = match scene {
+            Scene::House(r) => Some(r),
+            _ => None,
+        };
+        for line in lines::all().iter().filter(|l| !voice::stays(l, host)) {
+            self.sounds.remove(&line.code);
+        }
         let result = match result {
             Ok(room) => {
                 self.room = room;
@@ -375,10 +423,12 @@ impl Shell {
                 }
                 if id == town::GROUND {
                     let at = Point::new(at.0, at.1);
-                    self.ripple = Some(Ripple {
-                        at,
-                        started: self.now,
-                    });
+                    if !self.game.on_pigeon(at) {
+                        self.ripple = Some(Ripple {
+                            at,
+                            started: self.now,
+                        });
+                    }
                     self.tell(Input::GoTo(at));
                 } else {
                     self.tell(Input::Action(Action::Target(id)));
@@ -389,9 +439,27 @@ impl Shell {
         }
     }
 
+    /// Говорит ядру, что новую сцену уже видно: занавес открыт, на заставке выросла кнопка.
+    fn tell_shown(&mut self) {
+        let button = self.title.as_ref().is_none_or(Title::button_shown);
+        if !self.told_shown && matches!(self.curtain, Curtain::Open) && button {
+            self.told_shown = true;
+            self.tell(Input::Shown);
+        }
+    }
+
+    /// Ход речи. Время настоящее: запись голоса играет не шагами игры.
+    fn voice_tick(&mut self, seconds: f32) {
+        if let Some((op, result)) = self.voice.tick(seconds) {
+            self.sounds.stop_voice();
+            self.tell(Input::Finished(op, result));
+        }
+    }
+
     /// Один шаг активного времени.
     fn step(&mut self) {
         self.now += 1.0 / contract::STEPS_PER_SECOND as f32;
+        self.tell(Input::Step);
         let arrived = self.ride.as_mut().and_then(|r| r.step().then_some(r.op));
         if let Some(op) = arrived {
             self.tell(Input::Finished(op, OpResult::Done));
@@ -420,6 +488,7 @@ impl Shell {
                 .map_or(self.game.cart(), |r| r.shown(alpha)),
             riding: self.ride.is_some(),
             pressed: self.pressed,
+            speaking: self.voice.speaking(),
         };
         match (self.shown, &self.room) {
             (Scene::House(r), Some(back)) => view::room(painter, &self.town, back, r, &moment),
@@ -668,6 +737,8 @@ async fn main() {
         ripple: None,
         pressed: None,
         sounds,
+        voice: Voice::default(),
+        told_shown: false,
         store,
         save_failed: false,
         journal,
@@ -761,8 +832,14 @@ async fn main() {
             // Длинный кадр загрузки не должен проглотить занавес целиком.
             let seconds = frame_seconds.min(0.05) as f32;
             shell.title_tick(frame_seconds);
+            shell.tell_shown();
+            shell.voice_tick(frame_seconds as f32);
             shell.sounds.tick(seconds);
             shell.curtain.tick(seconds);
+        }
+
+        if !paused {
+            begin_line(&mut shell).await;
         }
 
         let step = clock.next_step();
@@ -983,9 +1060,11 @@ mod curtain_tests {
         while let Some(c) = queue.pop_front() {
             if let Command::OpenScene { op, .. }
             | Command::Save { op, .. }
+            | Command::Say { op, .. }
             | Command::Move { op, .. } = c
             {
                 queue.extend(game.handle(Input::Finished(op, OpResult::Done)));
+                queue.extend(game.handle(Input::Shown));
             }
         }
     }

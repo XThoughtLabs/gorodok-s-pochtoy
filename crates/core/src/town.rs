@@ -91,6 +91,11 @@ pub fn room_targets() -> Vec<Target> {
 /// Где тележка стоит в начале игры.
 pub const START: Point = Point::new(580.0, 600.0);
 
+/// Попала ли точка в тележку с голубем: `cart` это середина низа колёс.
+pub fn on_pigeon(cart: Point, p: Point) -> bool {
+    (p.x - cart.x).abs() <= 106.0 && (-206.0..=0.0).contains(&(p.y - cart.y))
+}
+
 /// Где тележка останавливается у дома.
 pub fn house_stop(r: Resident) -> Point {
     match r {

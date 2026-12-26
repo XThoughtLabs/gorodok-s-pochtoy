@@ -5,6 +5,7 @@ use crate::motion::{bell_angle, hop, Reactions};
 use contract::{TargetId, CANVAS_H, CANVAS_W};
 use gorodok_core::content::Resident;
 use gorodok_core::game::{Actor, Cart};
+use gorodok_core::lines::{Line, Speaker};
 use gorodok_core::town;
 use kit::gfx::{colors, Painter, PuppetSprite};
 use kit::puppet::Placement;
@@ -23,6 +24,21 @@ pub struct Moment<'a> {
     pub riding: bool,
     /// Цель, на которой сейчас лежит палец.
     pub pressed: Option<TargetId>,
+    /// Какая реплика звучит и сколько уже секунд.
+    pub speaking: Option<(&'static Line, f32)>,
+}
+
+impl Moment<'_> {
+    /// Сколько секунд говорит этот герой; `None`, если он молчит.
+    fn talking(&self, who: Speaker) -> Option<f32> {
+        self.speaking.filter(|(l, _)| l.who == who).map(|(_, t)| t)
+    }
+
+    /// Говорит ли он сейчас с надутым лицом.
+    fn cross(&self, who: Speaker) -> bool {
+        self.speaking
+            .is_some_and(|(l, _)| l.who == who && l.cross())
+    }
 }
 
 /// Картинка на площади: середина низа и ширина в точках холста.
@@ -117,6 +133,7 @@ impl Pen<'_> {
         y: f32,
         tall: f32,
         flip: bool,
+        cross: bool,
     ) {
         let place = Placement {
             x,
@@ -124,13 +141,24 @@ impl Pen<'_> {
             scale: tall / sprite.puppet.data().bounds[3],
             flip,
         };
-        self.painter.puppet(sprite, anim, time, &place, WHITE);
+        let puppet = &sprite.puppet;
+        let Some(mut pose) = puppet.pose(anim, time * puppet.data().fps) else {
+            return;
+        };
+        if cross && pose.face == anim::CALM_FACE {
+            pose.face = anim::CROSS_FACE;
+        }
+        self.painter
+            .posed(sprite, &pose, &puppet.placing(&place), WHITE);
     }
 
     /// Движение жителя и время от его начала.
     fn resident_anim(&self, r: Resident, by_day: bool) -> (&'static str, f32) {
         // Разный сдвиг, чтобы жители не дышали в один такт.
         let own = self.m.now + 0.37 * r.index() as f32;
+        if let Some(time) = self.m.talking(Speaker::Resident(r)) {
+            return (anim::TALK, time);
+        }
         match (r, self.m.reactions.age(Actor::Resident(r), self.m.now)) {
             (Resident::Lenivets, Some(age)) if by_day => (anim::TALK, age),
             (_, Some(age)) => (anim::HAPPY, age),
@@ -184,6 +212,7 @@ impl Pen<'_> {
             y,
             RESIDENT_HEIGHT,
             false,
+            self.m.cross(Speaker::Resident(r)),
         );
     }
 
@@ -287,9 +316,11 @@ impl Pen<'_> {
             .image_flipped(&self.art.cart, x, y, CART_W, h, left, WHITE);
         // Середина кузова левее середины картинки: справа ручка.
         let seat = if left { 0.59 } else { 0.41 };
-        let (anim, time) = match self.m.reactions.age(Actor::Pigeon, self.m.now) {
-            Some(age) => (anim::HAPPY, age),
-            None => (anim::IDLE, self.m.now),
+        let happy = self.m.reactions.age(Actor::Pigeon, self.m.now);
+        let (anim, time) = match (self.m.talking(Speaker::Pigeon), happy) {
+            (Some(time), _) => (anim::TALK, time),
+            (None, Some(age)) => (anim::HAPPY, age),
+            (None, None) => (anim::IDLE, self.m.now),
         };
         let art = self.art;
         self.puppet(
@@ -300,6 +331,7 @@ impl Pen<'_> {
             at.y - h * 0.44 - dip,
             PIGEON_HEIGHT,
             left,
+            self.m.cross(Speaker::Pigeon),
         );
         self.painter
             .image_flipped(&self.art.cart_front, x, y, CART_W, h, left, WHITE);
@@ -400,5 +432,6 @@ pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m:
         1020.0,
         tall,
         false,
+        m.cross(Speaker::Resident(r)),
     );
 }
