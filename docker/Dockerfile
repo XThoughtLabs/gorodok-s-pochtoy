@@ -31,6 +31,9 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --pr
         --default-toolchain ${RUST_VERSION} \
         --target aarch64-linux-android --target x86_64-linux-android \
     && rustc --version
+# Версия Rust задана образом: файл rust-toolchain.toml из исходников не заставит
+# rustup что-то докачивать при каждой сборке.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 
 ENV ANDROID_HOME=/opt/android-sdk
 RUN mkdir -p ${ANDROID_HOME}/cmdline-tools && cd /tmp \
