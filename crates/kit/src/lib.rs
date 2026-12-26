@@ -1,0 +1,21 @@
+//! Набор для сцен «Городка с почтой».
+//!
+//! Им пользуются и оболочка игры, и сцены мини-аркад. Сцена получает отсюда холст,
+//! готовые действия по целям, картинки и куклы по кодам, звук по кодам. Напрямую
+//! macroquad сцена не вызывает.
+//!
+//! Модули `canvas`, `gesture`, `clock`, `puppet`, `wav` не зависят от движка и
+//! проверяются обычными тестами. Модули `gfx`, `input`, `sound`, `assets` работают
+//! через macroquad.
+
+pub mod assets;
+pub mod canvas;
+pub mod clock;
+pub mod gesture;
+pub mod gfx;
+pub mod input;
+pub mod puppet;
+pub mod sound;
+pub mod wav;
+
+pub use contract;

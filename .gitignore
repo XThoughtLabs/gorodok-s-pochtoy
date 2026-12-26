@@ -29,3 +29,6 @@ $RECYCLE.BIN/
 .vscode/
 *.swp
 *~
+
+# Готовые сборки
+dist/
