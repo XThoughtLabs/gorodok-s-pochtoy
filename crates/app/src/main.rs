@@ -949,17 +949,34 @@ mod asset_tests {
             .filter(|&c| c != Resident::Lenivets.music());
         let all = content::effects().into_iter().chain(music);
         for code in all.chain([content::MUSIC_INTRO]) {
-            let file = m
-                .sounds
-                .get(code)
-                .unwrap_or_else(|| panic!("нет звука {code}"));
-            let bytes = std::fs::read(root().join("assets").join(file)).unwrap();
-            let info = kit::ogg::check(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
-            // Раскодируем до конца тем же разборщиком, что у движка.
-            let samples = decoded_samples(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
-            let seconds = samples as f32 / info.channels as f32 / info.rate as f32;
-            assert!((seconds - info.seconds).abs() < 0.05, "{file}: {seconds}");
+            check_sound(&m, code);
         }
+    }
+
+    /// Каждая реплика записана, и лишних записей нет: одну букву в имени файла на слух
+    /// не заметить, игра просто промолчит.
+    #[test]
+    fn every_line_has_a_whole_recording() {
+        let m = manifest();
+        let lines = gorodok_core::lines::all();
+        for l in lines {
+            check_sound(&m, &l.code);
+        }
+        let recorded = m.sounds.values().filter(|f| f.starts_with("rech/")).count();
+        assert_eq!(recorded, lines.len());
+    }
+
+    fn check_sound(m: &Manifest, code: &str) {
+        let file = m
+            .sounds
+            .get(code)
+            .unwrap_or_else(|| panic!("нет звука {code}"));
+        let bytes = std::fs::read(root().join("assets").join(file)).unwrap();
+        let info = kit::ogg::check(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+        // Раскодируем до конца тем же разборщиком, что у движка.
+        let samples = decoded_samples(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let seconds = samples as f32 / info.channels as f32 / info.rate as f32;
+        assert!((seconds - info.seconds).abs() < 0.05, "{file}: {seconds}");
     }
 
     fn decoded_samples(bytes: &[u8]) -> Result<usize, String> {

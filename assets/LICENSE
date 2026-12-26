@@ -1,31 +1,31 @@
-Картинки, музыка и звуки игры «Городок с почтой»
+Картинки, музыка, звуки и слова игры «Городок с почтой»
 
-© 2026 XThoughtLabs. Все права сохранены.
+© 2026 XThoughtLabs
 
-Эта папка содержит картинки игры (героев, фоны и предметы), её музыку и звуки. На них
-НЕ действует лицензия Apache 2.0, под которой открыт код игры. Если у отдельного файла
-условия другие, они названы в папке licenses.
+Файлы этой папки открыты под той же лицензией, что и код: Apache License 2.0. Её полный
+текст лежит в файле LICENSE в корне репозитория. Картинки героев и городка, музыку, свои
+звуки и слова героев можно брать, изменять и использовать в других работах, в том числе
+платных, с указанием XThoughtLabs и этой лицензии.
 
-Разрешено:
-- играть в игру;
-- передавать игру другим людям целиком.
+На две группы файлов лицензия Apache 2.0 НЕ действует:
+- записи голосов в папке rech: голоса синтезированы, записи распространяются только в
+  составе этой игры;
+- звуки, собранные из чужих записей: у них условия их авторов.
 
-Без письменного разрешения правообладателя не разрешено:
-- использовать картинки, музыку и звуки отдельно от игры;
-- изменять их и делать из них новые;
-- включать их в другие игры, программы, сайты и товары.
-
-Файлы описаний рядом с картинками (kukla.json, manifest.json) относятся к картинкам
-и распространяются на тех же условиях.
+Что откуда и на каких условиях, перечислено в папке licenses.
 
 ---
 
-Artwork, music and sounds of the game "Gorodok s pochtoy" (Town with a Post Office)
+Artwork, music, sounds and texts of the game "Gorodok s pochtoy" (Town with a Post Office)
 
-© 2026 XThoughtLabs. All rights reserved.
+© 2026 XThoughtLabs
 
-The artwork, music and sounds in this folder are NOT covered by the Apache 2.0
-licence of the code. Files with other terms are listed in the licenses folder.
-You may play the game and pass the whole game on to others. You may not use,
-modify or redistribute these files separately from the game, or include them in
-other works, without written permission of the copyright holder.
+The files in this folder are licensed under the Apache License, Version 2.0, the same
+licence as the code. See the LICENSE file in the root of the repository.
+
+Two groups of files are NOT covered by the Apache License 2.0:
+- the voice recordings in the folder "rech": the voices are synthesized, and the
+  recordings are distributed only as a part of this game;
+- the sounds made from recordings by other authors: the terms of their authors apply.
+
+The origin and the terms of every file are listed in the folder "licenses".
