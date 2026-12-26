@@ -16,7 +16,7 @@ use arcades::muzyka::EV_MUZYKA;
 use arcades_view::holst::{Holst, Tsvet};
 use arcades_view::obshchee::{self, Tishina, TYOMNYY};
 use arcades_view::resursy::{Arkada, ARKADY, ZVUK_PODSKAZKI};
-use arcades_view::zvuki::{kody_vseh_arkad, Tablitsa};
+use arcades_view::zvuki::{kody_vseh_arkad, Ozvuchka, Tablitsa};
 use contract::rng::Xorshift32;
 use contract::{Event, Shape, Target, TargetId, Trigger, CANVAS_H, CANVAS_W};
 use igra::{zapustit, Zapushchennaya};
@@ -102,13 +102,15 @@ impl Holst for Ekran {
 /// Кнопка «назад» и касание после похвалы.
 const NAZAD: TargetId = TargetId(1000);
 
+/// Сколько секунд похвалу нельзя пропустить касанием: ребёнок, который ещё
+/// стучит по экрану, должен успеть её увидеть.
+const POHVALA_NE_MENSHE: f32 = 2.5;
+
 /// Одна игра от выбора в меню до похвалы.
 struct Seans {
     igra: Box<dyn Zapushchennaya>,
     rng: Xorshift32,
-    tablitsa: Tablitsa,
-    /// Сколько звуков событий уже сыграно: по нему чередуются варианты.
-    sygrano: u32,
+    ozvuchka: Ozvuchka,
     tishina: Tishina,
     /// Касания, которые ждут первого шага следующего кадра с шагами.
     zhdut: Vec<TargetId>,
@@ -127,8 +129,7 @@ impl Seans {
             igra,
             rng,
             // Таблица проверена тестом; если её испортили, игра идёт без звуков событий.
-            tablitsa: Tablitsa::iz_json(arkada.zvuki).unwrap_or_default(),
-            sygrano: 0,
+            ozvuchka: Ozvuchka::novaya(Tablitsa::iz_json(arkada.zvuki).unwrap_or_default()),
             tishina: Tishina::default(),
             zhdut: Vec::new(),
             muzykant: Muzykant::novyy(zvuki.muzyka(arkada.kod), arkada.osnova_cherez),
@@ -145,9 +146,8 @@ impl Seans {
         for s in sobytiya {
             if s.code == EV_MUZYKA {
                 self.muzykant.uroven(s.value);
-            } else if let Some(kod) = self.tablitsa.zvuk(s, self.sygrano) {
+            } else if let Some(kod) = self.ozvuchka.zvuk(s) {
                 zvuki.sygrat(&kod);
-                self.sygrano = self.sygrano.wrapping_add(1);
             }
         }
     }
@@ -167,7 +167,7 @@ impl Seans {
         })];
         match self.posle_kontsa {
             None => tseli.extend(self.igra.targets()),
-            Some(t) if t > 1.0 => tseli.push(nazad(Shape::Rect {
+            Some(t) if t > POHVALA_NE_MENSHE => tseli.push(nazad(Shape::Rect {
                 x: 0,
                 y: 0,
                 w: CANVAS_W,
@@ -178,7 +178,7 @@ impl Seans {
         tseli
     }
 
-    /// Любое касание, даже мимо целей, отодвигает подсказку.
+    /// Касание, даже мимо целей, отодвигает подсказку.
     fn kosnulis(&mut self) {
         self.tishina.kasanie();
         self.podskazka_zvuchala = false;
@@ -409,6 +409,9 @@ async fn main() {
     let mut chasy = StepClock::new();
     let mut mesto = Mesto::menyu();
     let mut stupen = 1u8;
+    // Окно не активно: игра и музыка стоят. Продолжает возврат в окно или любое
+    // касание: в браузере о возврате сообщают не всегда.
+    let mut pauza = false;
     let mut zerno = (macroquad::miniquad::date::now() as u64 % 1_000_000) as u32 + 1;
     let mut vremya = 0.0f32;
     loop {
@@ -438,17 +441,36 @@ async fn main() {
         }
         let mut vybrano = Vec::new();
         for s in syroe {
-            match (&s, &mut mesto) {
-                (RawInput::Down { .. }, Mesto::Igra(i)) => i.kosnulis(),
-                (RawInput::Resumed, _) => chasy.resume(),
+            let kosnulis = matches!(s, RawInput::Down { .. });
+            match s {
+                RawInput::Paused => pauza = true,
+                RawInput::Down { .. } | RawInput::Resumed if pauza => {
+                    pauza = false;
+                    chasy.resume();
+                    // В игре это касание только снимает паузу.
+                    if kosnulis && matches!(mesto, Mesto::Igra(_)) {
+                        continue;
+                    }
+                }
                 _ => {}
             }
+            // Пока один палец лежит на цели, другие не учитываются: такие
+            // касания ничего не дают и подсказку не отодвигают.
+            let zanyato = zhesty.busy();
+            let itog = zhesty.feed(s, &okno, &mesto.tseli(), chasy.next_step());
+            if let Mesto::Igra(i) = &mut mesto {
+                if kosnulis && (!zanyato || itog != Outcome::None) {
+                    i.kosnulis();
+                }
+            }
             // Все цели пробы срабатывают при касании.
-            if let Outcome::Fired(id) = zhesty.feed(s, &okno, &mesto.tseli(), chasy.next_step()) {
+            if let Outcome::Fired(id) = itog {
                 vybrano.push(id);
             }
         }
-        let shagov = chasy.advance(f64::from(dt));
+        // На паузе часы не идут: пропущенное время в игру не попадает.
+        let stoit = pauza && matches!(mesto, Mesto::Igra(_));
+        let shagov = if stoit { 0 } else { chasy.advance(f64::from(dt)) };
 
         let mut ekran = Ekran { okno };
         clear_background(BLACK);
@@ -486,11 +508,16 @@ async fn main() {
                 if vybrano.contains(&NAZAD) || s.posle_kontsa.is_some_and(|t| t > 6.0) {
                     s.muzykant.ostanovit();
                     dalshe = Some(Mesto::menyu());
+                } else if stoit {
+                    s.muzykant.pauza();
                 } else {
                     s.zhdut.append(&mut vybrano);
                     s.kadr(dt, shagov, &zvuki);
                 }
-                s.narisovat(&mut ekran, dt, &zvuki);
+                s.narisovat(&mut ekran, if stoit { 0.0 } else { dt }, &zvuki);
+                if stoit {
+                    obshchee::pauza(&mut ekran);
+                }
             }
         }
         hudozhnik.bars();

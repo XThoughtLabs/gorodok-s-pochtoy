@@ -111,6 +111,47 @@ fn predel_shagov_dostizhim() {
     assert_eq!(shagov + zapas, predel);
 }
 
+/// При крайних числах и любом игроке игра всё равно кончается в предел.
+#[test]
+fn predel_veren_pri_kraynih_chislah() {
+    let nabory = [
+        "kustov = 5\npauza_ot = 1200\npauza_do = 1200\nzhdyot_1 = 3600\nzhdyot_2 = 3600\nzhdyot_3 = 3600\nsam_cherez = 600\npoliv = 600\ndozhd = 600\nnachalo = 600\npromahov_do_pomoshchi = 10",
+        "kustov = 1\npauza_ot = 1\npauza_do = 1\nzhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 1\npoliv = 1\ndozhd = 1\nnachalo = 0\npromahov_do_pomoshchi = 1",
+        // Помощь идёт дольше, чем ждёт обычный куст.
+        "zhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 600\npauza_ot = 1\npauza_do = 1\npromahov_do_pomoshchi = 1",
+    ];
+    for chisla in nabory {
+        for stupen in 1..=3u8 {
+            for (zerno, redkost) in [(1, 0), (2, 1), (3, 40), (4, 900)] {
+                let (g, _) = nachataya(stupen, zerno, chisla);
+                let predel = g.predel_shagov();
+                let zapisi = match redkost {
+                    0 => Vec::new(),
+                    r => sluchaynye_zapisi(zerno, predel, r, 5),
+                };
+                let (_, _, konets) = sledy(&g, zerno, &zapisi, &[1], predel);
+                assert!(
+                    matches!(konets.status(), Status::Finished { .. }),
+                    "{chisla:?}: игра длиннее предела {predel}"
+                );
+            }
+        }
+    }
+}
+
+/// В конце игры ничего не остаётся наклонённым: шагов больше не будет.
+#[test]
+fn v_kontse_kusty_stoyat_pryamo() {
+    let (mut g, mut rng) = nachataya(1, 4, "kustov = 2");
+    while g.status() == Status::Running {
+        for k in 0..2 {
+            g.act(kasanie(k), &mut rng);
+        }
+        g.step(&mut rng);
+    }
+    assert_eq!(g.view().kachaetsya, [0; KUSTOV]);
+}
+
 #[test]
 fn odinakovo_pri_lyuboy_chastote_kadrov() {
     for zerno in 1..=60u32 {
@@ -297,6 +338,7 @@ fn ochered_kustov() {
             do_fazy(&mut g, &mut rng, |f| {
                 matches!(f, Faza::Pauza { .. } | Faza::Konets)
             });
+            assert_eq!(g.view().posledniy, Some(kust), "очередь пропускает только он");
             if g.status() == Status::Running {
                 assert!((60..=120).contains(&g.view().faza_vsego), "пауза");
             }
@@ -380,8 +422,8 @@ fn chisla_iz_teksta() {
     let c = Chisla::iz_teksta("kustov = 3\nzhdyot_2 = 100 # пояснение\n").unwrap();
     assert_eq!((c.kustov, c.zhdyot), (3, [600, 100, 480]));
     // Вне пределов: ближайшее допустимое. Больше пяти кустов не помещается.
-    let c = Chisla::iz_teksta("kustov = 9\npoliv = 0\nzhdyot_1 = 1\n").unwrap();
-    assert_eq!((c.kustov, c.poliv, c.zhdyot[0]), (5, 1, 60));
+    let c = Chisla::iz_teksta("kustov = 9\npoliv = 0\nzhdyot_1 = 1\nzhdyot_2 = 1\nzhdyot_3 = 1\n").unwrap();
+    assert_eq!((c.kustov, c.poliv, c.zhdyot), (5, 1, [60; 3]));
     // Перепутанные границы паузы не ломают игру.
     let c = Chisla::iz_teksta("pauza_ot = 500\n").unwrap();
     assert_eq!((c.pauza_ot, c.pauza_do), (500, 500));

@@ -9,7 +9,7 @@ use arcades_view::holst::{Chast, Holst, Tsvet};
 use arcades_view::muzyka::Sloi;
 use arcades_view::obshchee::Tishina;
 use arcades_view::resursy::{self, Arkada, ARKADY};
-use arcades_view::zvuki::{kody_vseh_arkad, Tablitsa};
+use arcades_view::zvuki::{kody_vseh_arkad, Ozvuchka, Tablitsa};
 use arcades_view::{obshchee, orehopad, pirozhki, sad, shar};
 use contract::rng::Xorshift32;
 use contract::*;
@@ -335,6 +335,24 @@ fn varianty_zvukov_idut_po_ocheredi() {
     }
 }
 
+/// У каждого события своя очередь вариантов: другие звуки её не сбивают.
+#[test]
+fn varianty_kazhdogo_sobytiya_cheredutsya_otdelno() {
+    let mut o = Ozvuchka::novaya(
+        Tablitsa::iz_json("{\"a\": \"a-{1-2}\", \"b\": \"b-{1-3}\", \"n\": \"n-{n}\"}").unwrap(),
+    );
+    let mut proigrano = Vec::new();
+    for n in 1..=4 {
+        for kod in ["a", "tihoe", "b", "n"] {
+            proigrano.extend(o.zvuk(&Event::with(kod, n)));
+        }
+    }
+    assert_eq!(
+        proigrano,
+        ["a-1", "b-1", "n-1", "a-2", "b-2", "n-2", "a-1", "b-3", "n-3", "a-2", "b-1", "n-4"]
+    );
+}
+
 /// Рисунок не спорит с правилами: пойманный орех лежит в корзинке, упущенный
 /// на полу в своей колонке, корзинка в эти мгновения стоит там, где по правилам.
 #[test]
@@ -562,6 +580,49 @@ fn tarelka_i_korzina_v_bezopasnoy_oblasti() {
     assert!(pirozhki::KORZINA_X + 100.0 <= pravo && pirozhki::KORZINA_Y < 430.0);
 }
 
+/// Холст, который запоминает точки по краям фигур.
+#[derive(Default)]
+struct Kraya(Vec<(f32, f32)>);
+
+impl Holst for Kraya {
+    fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, _: Tsvet) {
+        self.0.extend([(x, y), (x + w, y), (x, y + h), (x + w, y + h)]);
+    }
+    fn krug(&mut self, cx: f32, cy: f32, r: f32, t: Tsvet) {
+        self.oval(cx, cy, r, r, t);
+    }
+    fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, _: Tsvet) {
+        self.0.extend((0..64).map(|i| {
+            let ugol = i as f32 * std::f32::consts::TAU / 64.0;
+            (cx + rx * ugol.cos(), cy + ry * ugol.sin())
+        }));
+    }
+    fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, _: f32, _: Tsvet) {
+        self.0.extend([(x1, y1), (x2, y2)]);
+    }
+    fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), _: Tsvet) {
+        self.0.extend([a, b, c]);
+    }
+}
+
+/// Куда ни коснись нарисованного куста, касание попадает в его зону.
+#[test]
+fn kust_narisovan_vnutri_svoey_zony() {
+    for (vyalost, tsvetenie) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+        for naklon in [-18.0, 0.0, 18.0] {
+            let mut k = Kraya::default();
+            sad::kust(&mut k, vyalost, tsvetenie, naklon, sad::TSVETY[0]);
+            for (x, y) in k.0 {
+                let ot_serediny = x.hypot(y - sad::KUST_VYSHE);
+                assert!(
+                    ot_serediny <= asd::KUST_R as f32,
+                    "вялость {vyalost}, наклон {naklon}: точка ({x}, {y}) в {ot_serediny} от середины зоны"
+                );
+            }
+        }
+    }
+}
+
 /// Куст вянет и расцветает плавно, а главное, вид куста верен: поникший вялый,
 /// расцветший в цветах, остальные бодрые и без цветов.
 #[test]
@@ -577,14 +638,25 @@ fn kusty_vyglyadyat_tak_kak_po_pravilam() {
         // Сколько шагов каждый куст находится в нынешнем положении.
         let mut davno = [0u32; 5];
         let mut prezhde = [None; 5];
+        let mut rastsvetali = Vec::new();
         while matches!(g.status(), Status::Running) {
             if sluchay.below(120) == 0 {
                 g.act(Action::Target(TargetId(sluchay.below(5))), &mut rng);
             }
-            g.step(&mut rng);
+            let sobytiya = g.step(&mut rng);
             let v = g.view();
             let bylo = stsena;
             stsena.obnovit(v, DT);
+            // Цветы в счёте идут в том порядке, в каком расцветали кусты.
+            rastsvetali.extend(
+                sobytiya
+                    .iter()
+                    .filter(|s| s.code == asd::EV_RASTSVEL)
+                    .map(|s| Some(s.value as u8 - 1)),
+            );
+            let (est, net) = stsena.poryadok.split_at(rastsvetali.len());
+            assert_eq!(est, rastsvetali, "зерно {zerno}");
+            assert!(net.iter().all(Option::is_none));
             for k in 0..5usize {
                 assert!(
                     (stsena.vyalost[k] - bylo.vyalost[k]).abs() < 0.03,

@@ -12,7 +12,8 @@ fn nachataya(stupen: u8, zerno: u32, chisla: &str) -> (Pirozhki, Xorshift32) {
     let mut g = Pirozhki::new();
     let mut rng = Xorshift32::new(zerno);
     let s = g.start(stupen, chisla, &mut rng);
-    assert_eq!(s, [Event::new(EV_START), Event::with(EV_MUZYKA, OSNOVA)]);
+    let uroven = if g.view().tsel == 1 { POCHTI } else { OSNOVA };
+    assert_eq!(s, [Event::new(EV_START), Event::with(EV_MUZYKA, uroven)]);
     (g, rng)
 }
 
@@ -103,6 +104,54 @@ fn predel_shagov_dostizhim() {
     let c = g.chisla();
     let zapas = 5 * (c.zhdyot[2] - c.sam_cherez);
     assert_eq!(shagov + zapas, predel);
+}
+
+/// При крайних числах и любом игроке игра всё равно кончается в предел.
+#[test]
+fn predel_veren_pri_kraynih_chislah() {
+    let nabory = [
+        "tsel = 5\nvypechka_ot_1 = 1200\nvypechka_ot_2 = 1200\nvypechka_ot_3 = 1200\nzhdyot_1 = 3600\nzhdyot_2 = 3600\nzhdyot_3 = 3600\nsam_cherez = 600\npolet = 600\nuborka = 600\nnachalo = 600\npromahov_do_pomoshchi = 10",
+        "tsel = 1\nvypechka_ot_1 = 1\nvypechka_ot_2 = 1\nvypechka_ot_3 = 1\nvypechka_do_1 = 1\nvypechka_do_2 = 1\nvypechka_do_3 = 1\nzhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 1\npolet = 1\nuborka = 1\nnachalo = 0\npromahov_do_pomoshchi = 1",
+        // Помощь идёт дольше, чем ждёт обычный пирожок.
+        "zhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 600\npromahov_do_pomoshchi = 1",
+    ];
+    for chisla in nabory {
+        for stupen in 1..=3u8 {
+            for (zerno, redkost) in [(1, 0), (2, 1), (3, 40), (4, 900)] {
+                let (g, _) = nachataya(stupen, zerno, chisla);
+                let predel = g.predel_shagov();
+                let zapisi = match redkost {
+                    0 => Vec::new(),
+                    r => sluchaynye_zapisi(zerno, predel, r, 3),
+                };
+                let (_, _, konets) = sledy(&g, zerno, &zapisi, &[1], predel);
+                assert!(
+                    matches!(konets.status(), Status::Finished { .. }),
+                    "{chisla:?}: игра длиннее предела {predel}"
+                );
+            }
+        }
+    }
+}
+
+/// В конце игры ничего не остаётся наклонённым, а место последнего пирожка пусто.
+#[test]
+fn v_kontse_stol_spokoen() {
+    let (mut g, mut rng) = nachataya(1, 4, "tsel = 2");
+    let mut posledniy = 0;
+    while g.status() == Status::Running {
+        for m in 0..3 {
+            g.act(kasanie(m), &mut rng);
+        }
+        if let Faza::NaTarelku { mesto, .. } = g.view().faza {
+            posledniy = mesto;
+        }
+        g.step(&mut rng);
+    }
+    assert_eq!(g.view().kachaetsya, [0; 3]);
+    for m in 0..3 {
+        assert_eq!(g.view().na_stole(m), m != posledniy, "место {m}");
+    }
 }
 
 #[test]
@@ -371,11 +420,10 @@ fn chisla_iz_teksta() {
     let c = Chisla::iz_teksta("tsel = 2\nzhdyot_2 = 100 # пояснение\n").unwrap();
     assert_eq!((c.tsel, c.zhdyot), (2, [480, 100, 360]));
     // Вне пределов: ближайшее допустимое.
-    let c = Chisla::iz_teksta("tsel = 0\npolet = -5\nzhdyot_1 = 1\npromahov_do_pomoshchi = 99\n").unwrap();
-    assert_eq!(
-        (c.tsel, c.polet, c.zhdyot[0], c.promahov_do_pomoshchi),
-        (1, 1, 60, 10)
-    );
+    let c = Chisla::iz_teksta("tsel = 0\npolet = -5\npromahov_do_pomoshchi = 99\n").unwrap();
+    assert_eq!((c.tsel, c.polet, c.promahov_do_pomoshchi), (1, 1, 10));
+    let c = Chisla::iz_teksta("tsel = 6\nzhdyot_1 = 1\nzhdyot_2 = 1\nzhdyot_3 = 1\n").unwrap();
+    assert_eq!((c.tsel, c.zhdyot), (arcades::NAIBOLSHIY_SCHYOT as u32, [60; 3]));
     // Перепутанные границы ожидания не ломают игру.
     let c = Chisla::iz_teksta("vypechka_ot_1 = 500\n").unwrap();
     assert_eq!((c.vypechka_ot[0], c.vypechka_do[0]), (500, 500));

@@ -28,8 +28,9 @@ const NA_TARELKE: f32 = 0.55;
 /// Корзина кота: туда он убирает пирожок, который долго ждал.
 pub const KORZINA_X: f32 = 1200.0;
 pub const KORZINA_Y: f32 = 398.0;
-/// За сколько шагов до готовности пирожок начинает румяниться.
-const RUMYANETS: f32 = 60.0;
+/// За сколько шагов до готовности пирожок начинает румяниться. Дольше нельзя:
+/// ребёнок уже видит румяный пирожок, а по правилам он ещё сырой.
+const RUMYANETS: f32 = 18.0;
 
 /// Место пирожка номер `i` на тарелке, где их всего `vsego`.
 pub fn mesto_na_tarelke(i: u32, vsego: u32) -> (f32, f32) {
@@ -96,7 +97,7 @@ pub fn narisovat(h: &mut dyn Holst, v: &Vid, vremya: f32) {
         match v.faza {
             Faza::Pechyotsya { mesto, ostalos } => {
                 if mesto == m {
-                    // Сначала чуть-чуть: видно, какой пирожок скоро будет готов.
+                    // Румянец начинается чуть раньше готовности, чтобы цвет не прыгал.
                     rumyanets = 0.4 * (1.0 - ostalos as f32 / RUMYANETS).max(0.0);
                 }
                 if v.posledniy.is_some_and(|i| i.mesto == m) {

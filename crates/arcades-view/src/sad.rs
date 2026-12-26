@@ -18,7 +18,7 @@ const ENOT: Tsvet = Tsvet::rgb(140, 145, 155);
 const ENOT_SVETLYY: Tsvet = Tsvet::rgb(225, 226, 230);
 const LEYKA: Tsvet = Tsvet::rgb(60, 120, 200);
 /// Цветы у каждого куста свои.
-pub const TSVETY: [Tsvet; 5] = [
+pub const TSVETY: [Tsvet; KUSTOV] = [
     Tsvet::rgb(240, 95, 120),
     Tsvet::rgb(250, 170, 60),
     Tsvet::rgb(170, 110, 220),
@@ -34,12 +34,24 @@ const TSVETUT: f32 = 0.5;
 const TUCHA_PRIPLYLA: f32 = 0.2;
 /// Какую часть полива енот идёт к кусту.
 const IDYOT: f32 = 0.35;
-/// Где енот ждёт, пока его не позвали.
-const DOMA: (f32, f32) = (720.0, 960.0);
+/// На сколько середина рисунка куста выше середины его зоны нажатия: поникший
+/// куст свисает вниз и всё равно остаётся внутри зоны.
+pub const KUST_VYSHE: f32 = 30.0;
 
-/// Где енот стоит, когда поливает куст с серединой в (`x`, `y`).
+/// Где енот ждёт, пока его не позвали: впереди, между кустами ближнего ряда.
+fn doma(kustov: u32) -> (f32, f32) {
+    let x = match kustov {
+        0 | 1 => 640.0,
+        2 => 960.0,
+        4 => 800.0,
+        _ => 720.0,
+    };
+    (x, 1000.0)
+}
+
+/// Где енот стоит, когда поливает куст с серединой зоны в (`x`, `y`).
 fn u_kusta((x, y): (i32, i32)) -> (f32, f32) {
-    (x as f32 - 150.0, y as f32 + 90.0)
+    (x as f32 - 150.0, y as f32 + 100.0)
 }
 
 /// То, что сцена помнит сама для плавности. На игру не влияет.
@@ -49,6 +61,8 @@ pub struct Stsena {
     pub vyalost: [f32; KUSTOV],
     /// Насколько распустились цветы, от 0 до 1.
     pub tsvetenie: [f32; KUSTOV],
+    /// В каком порядке кусты расцветали: цветок в счёте того же цвета.
+    pub poryadok: [Option<u8>; KUSTOV],
 }
 
 impl Stsena {
@@ -85,6 +99,13 @@ impl Stsena {
                 TSVETUT,
             );
         }
+        for k in (0u8..).zip(v.rastsvel).filter_map(|(k, da)| da.then_some(k)) {
+            if !self.poryadok.contains(&Some(k)) {
+                if let Some(mesto) = self.poryadok.iter_mut().find(|m| m.is_none()) {
+                    *mesto = Some(k);
+                }
+            }
+        }
     }
 
     pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
@@ -97,14 +118,15 @@ impl Stsena {
         for i in 0..v.kustov {
             let (x, y) = mesto_schyota(i, v.kustov);
             if i < v.sobrano {
-                tsvetok(h, x, y, 46.0, TSVETY[i as usize % TSVETY.len()]);
+                let kust = self.poryadok[i as usize].map_or(i as usize, usize::from);
+                tsvetok(h, x, y, 46.0, TSVETY[kust]);
             } else {
                 h.krug(x, y, 40.0, BELYY.s_prozrachnostyu(0.5));
             }
         }
         let kusty = mesta(v.kustov);
         // Где сейчас енот и льёт ли он воду.
-        let gde = |k: Option<u8>| k.map_or(DOMA, |k| u_kusta(kusty[usize::from(k)]));
+        let gde = |k: Option<u8>| k.map_or(doma(v.kustov), |k| u_kusta(kusty[usize::from(k)]));
         let mut enot = gde(v.enot_u);
         let mut lyot = false;
         if let Faza::Polivaet { kust, ostalos } = v.faza {
@@ -121,7 +143,7 @@ impl Stsena {
         // Дальнее рисуем раньше ближнего.
         let mut poryadok: Vec<(f32, Option<u8>)> = (0u8..)
             .zip(kusty)
-            .map(|(k, m)| (m.1 as f32 + 80.0, Some(k)))
+            .map(|(k, m)| (m.1 as f32 + 50.0, Some(k)))
             .collect();
         poryadok.push((enot.1, None));
         poryadok.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -130,7 +152,8 @@ impl Stsena {
                 narisovat_enota(h, enot.0, enot.1, lyot, vremya);
                 continue;
             };
-            let (x, y) = (kusty[usize::from(k)].0 as f32, kusty[usize::from(k)].1 as f32);
+            let (x, y) = kusty[usize::from(k)];
+            let (x, y) = (x as f32, y as f32 - KUST_VYSHE);
             let (vyalost, tsvetenie) = (
                 plavno(self.vyalost[usize::from(k)]),
                 plavno(self.tsvetenie[usize::from(k)]),
@@ -144,7 +167,7 @@ impl Stsena {
                 vyalost,
                 tsvetenie,
                 shelest + veter,
-                TSVETY[usize::from(k) % TSVETY.len()],
+                TSVETY[usize::from(k)],
             );
             if let Faza::Dozhdik { kust, ostalos } = v.faza {
                 if kust == k {
@@ -158,7 +181,7 @@ impl Stsena {
     }
 }
 
-/// Куст, середина зоны нажатия в точке (0, 0). `vyalost` и `tsvetenie` от 0
+/// Куст, середина бодрого куста в точке (0, 0). `vyalost` и `tsvetenie` от 0
 /// до 1, `naklon`: сдвиг верхушки вбок.
 pub fn kust(h: &mut dyn Holst, vyalost: f32, tsvetenie: f32, naklon: f32, tsvet: Tsvet) {
     let listya = LISTYA.smes(VYALYE, vyalost);

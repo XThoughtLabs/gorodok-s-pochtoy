@@ -195,6 +195,13 @@ impl Muzykant {
         }
     }
 
+    /// Окно не активно: всё смолкает. Петли сами начнутся снова, когда пойдёт
+    /// время (`kadr`).
+    pub fn pauza(&mut self) {
+        self.zamolchat();
+        self.petli_idut = false;
+    }
+
     /// Игра пройдена: петли смолкают, звучит финал.
     pub fn final_(&mut self) {
         self.ostanovit();
@@ -204,6 +211,11 @@ impl Muzykant {
     }
 
     pub fn ostanovit(&mut self) {
+        self.zamolchat();
+        self.konchena = true;
+    }
+
+    fn zamolchat(&self) {
         if let Some(m) = &self.muzyka {
             stop_sound(&m.vstuplenie);
             stop_sound(&m.final_);
@@ -211,7 +223,6 @@ impl Muzykant {
                 stop_sound(z);
             }
         }
-        self.konchena = true;
     }
 }
 

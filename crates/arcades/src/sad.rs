@@ -6,14 +6,15 @@
 //! подряд енот поливает следующий сам. Нажатие на бодрый или цветущий куст
 //! ничего не меняет: он только шелестит.
 
-use crate::chisla;
 use crate::muzyka::Muzyka;
+use crate::{chisla, nomer};
 use contract::{codes, Action, Event, Game, Rng, Shape, Status, Target, TargetId, Trigger};
 
 /// Больше кустов на поляну не помещается.
 pub const KUSTOV: usize = 5;
-/// Радиус зоны нажатия куста (точки холста).
-pub const KUST_R: i32 = 130;
+/// Радиус зоны нажатия куста (точки холста). В неё входит и поникший куст
+/// со свисшими до земли листьями.
+pub const KUST_R: i32 = 150;
 /// Сколько шагов шелестит куст после нажатия.
 pub const KACHANIE: u32 = 30;
 
@@ -31,11 +32,11 @@ pub const EV_DOZHDIK: &str = "dozhdik";
 pub const EV_KONETS: &str = codes::FINISHED;
 pub const EV_CHISLA_OSHIBKA: &str = "chisla-oshibka";
 
-/// Середины кустов, когда их `vsego`. Кусты стоят вперемежку в два ряда, чтобы
+/// Середины зон нажатия, когда кустов `vsego`. Кусты стоят вперемежку в два ряда, чтобы
 /// стрелка подсказки у дальнего куста не ложилась на ближний.
 pub fn mesta(vsego: u32) -> &'static [(i32, i32)] {
-    const DALNIY: i32 = 400;
-    const BLIZHNIY: i32 = 740;
+    const DALNIY: i32 = 430;
+    const BLIZHNIY: i32 = 770;
     match vsego {
         0 | 1 => &[(960, BLIZHNIY)],
         2 => &[(640, BLIZHNIY), (1280, BLIZHNIY)],
@@ -185,11 +186,6 @@ impl Default for PoleySad {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Номер куста для события: с единицы.
-fn nomer(kust: u8) -> i32 {
-    i32::from(kust) + 1
 }
 
 impl PoleySad {

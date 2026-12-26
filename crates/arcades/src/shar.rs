@@ -6,8 +6,8 @@
 //!
 //! Все положения в долях точки холста: 256 долей в одной точке.
 
-use crate::chisla;
 use crate::muzyka::Muzyka;
+use crate::{chisla, NAIBOLSHIY_SCHYOT};
 use contract::{codes, Action, Event, Game, Rng, Shape, Status, Target, TargetId, Trigger};
 
 pub const DOLEY: i32 = 256;
@@ -84,9 +84,9 @@ impl Chisla {
         let itog = chisla::razobrat(tekst, |imya, v| {
             let t = |min, max| chisla::v_predelah(v, min, max);
             match imya {
-                "iskorok_1" => c.iskorok[0] = t(1, 10) as u32,
-                "iskorok_2" => c.iskorok[1] = t(1, 10) as u32,
-                "iskorok_3" => c.iskorok[2] = t(1, 10) as u32,
+                "iskorok_1" => c.iskorok[0] = t(1, NAIBOLSHIY_SCHYOT) as u32,
+                "iskorok_2" => c.iskorok[1] = t(1, NAIBOLSHIY_SCHYOT) as u32,
+                "iskorok_3" => c.iskorok[2] = t(1, NAIBOLSHIY_SCHYOT) as u32,
                 "zhizn_1" => c.zhizn[0] = t(60, 3600) as u32,
                 "zhizn_2" => c.zhizn[1] = t(60, 3600) as u32,
                 "zhizn_3" => c.zhizn[2] = t(60, 3600) as u32,

@@ -12,3 +12,12 @@ pub mod pirozhki;
 pub mod progon;
 pub mod sad;
 pub mod shar;
+
+/// Больше предметов за одну игру не собирают: на столько есть звуков счёта.
+pub const NAIBOLSHIY_SCHYOT: i32 = 5;
+
+/// Номер места для события: с единицы, потому что ноль в событии значит
+/// «числа нет».
+fn nomer(mesto: u8) -> i32 {
+    i32::from(mesto) + 1
+}

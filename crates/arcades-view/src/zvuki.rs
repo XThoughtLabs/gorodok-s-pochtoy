@@ -4,12 +4,39 @@
 //! заменяется числом события: `"schet": "lesenka-{n}"`. Запись `{1-3}`
 //! значит «три варианта по очереди»: `"oreh-tyuk": "oreh-v-korzinku-{1-3}"`.
 
-use crate::resursy::{ARKADY, NAIBOLSHIY_SCHYOT, ZVUK_PODSKAZKI};
+use crate::resursy::{ARKADY, ZVUK_PODSKAZKI};
+use arcades::NAIBOLSHIY_SCHYOT;
 use contract::Event;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tablitsa {
     pary: Vec<(String, String)>,
+}
+
+/// Таблица, которая помнит, сколько раз прозвучало каждое событие: у каждого
+/// варианты идут по своей очереди.
+#[derive(Clone, Debug, Default)]
+pub struct Ozvuchka {
+    tablitsa: Tablitsa,
+    zvuchalo: HashMap<&'static str, u32>,
+}
+
+impl Ozvuchka {
+    pub fn novaya(tablitsa: Tablitsa) -> Self {
+        Ozvuchka {
+            tablitsa,
+            zvuchalo: HashMap::new(),
+        }
+    }
+
+    /// Код звука для события; `None`, если событие беззвучное.
+    pub fn zvuk(&mut self, sobytie: &Event) -> Option<String> {
+        let raz = self.zvuchalo.entry(sobytie.code).or_default();
+        let kod = self.tablitsa.zvuk(sobytie, *raz)?;
+        *raz = raz.wrapping_add(1);
+        Some(kod)
+    }
 }
 
 impl Tablitsa {
@@ -109,7 +136,7 @@ pub fn kody_vseh_arkad() -> Result<Vec<String>, String> {
     let mut kody = vec![ZVUK_PODSKAZKI.to_string()];
     for a in ARKADY {
         let tablitsa = Tablitsa::iz_json(a.zvuki).map_err(|e| format!("{}: {e}", a.kod))?;
-        kody.extend(tablitsa.vse_kody(NAIBOLSHIY_SCHYOT));
+        kody.extend(tablitsa.vse_kody(NAIBOLSHIY_SCHYOT as u32));
     }
     kody.sort();
     kody.dedup();

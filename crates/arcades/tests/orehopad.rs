@@ -349,7 +349,7 @@ fn deystviya_vne_igry_i_chuzhie_tseli_nichego_ne_menyayut() {
     assert!(g.act(kasanie(999), &mut rng).is_empty());
     assert!(g.act(kasanie(1), &mut rng).is_empty(), "корзинка уже в колонке 1");
     assert_eq!(g, do_);
-    assert_eq!(g.act(kasanie(2), &mut rng), vec![Event::with(EV_KORZINKA, 2)]);
+    assert_eq!(g.act(kasanie(2), &mut rng), vec![Event::with(EV_KORZINKA, 3)]);
     // После конца игра не отвечает.
     let predel = g.predel_shagov();
     proigrat(&mut g, &mut rng, &[], &[1], predel, |_, _| {});

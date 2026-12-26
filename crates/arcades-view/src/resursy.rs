@@ -32,9 +32,6 @@ pub const SAD: Arkada = arkada!("sad", 2.0);
 
 pub const ARKADY: [Arkada; 4] = [OREHOPAD, SHAR, PIROZHKI, SAD];
 
-/// Больше пяти предметов в этих аркадах не собирают.
-pub const NAIBOLSHIY_SCHYOT: u32 = 5;
-
 /// Части музыки одной аркады: вступление, основа, два слоя, финал.
 pub const CHASTI_MUZYKI: [&str; 5] = ["vstuplenie", "osnova", "poluchaetsya", "pochti", "final"];
 

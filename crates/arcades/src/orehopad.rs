@@ -8,8 +8,8 @@
 //! приходит перед `step`), движение корзинки, падение ореха, проверка
 //! поимки, результат.
 
-use crate::chisla;
 use crate::muzyka::Muzyka;
+use crate::{chisla, nomer, NAIBOLSHIY_SCHYOT};
 use contract::{codes, Action, Event, Game, Rng, Shape, Status, Target, TargetId, Trigger};
 
 pub const KOLONOK: u8 = 3;
@@ -20,6 +20,7 @@ pub const KOLONKA_W: i32 = 440;
 pub const KOLONKA_Y: i32 = 240;
 pub const KOLONKA_H: i32 = 840;
 
+// Число при событии о корзинке и орехе это номер колонки, считая с единицы.
 pub const EV_START: &str = "orehopad-start";
 pub const EV_KORZINKA: &str = "korzinka-edet";
 pub const EV_OREH: &str = "oreh-poyavilsya";
@@ -65,7 +66,7 @@ impl Chisla {
         let itog = chisla::razobrat(tekst, |imya, v| {
             let t = |min, max| chisla::v_predelah(v, min, max) as u32;
             match imya {
-                "tsel" => c.tsel = t(1, 10),
+                "tsel" => c.tsel = t(1, NAIBOLSHIY_SCHYOT),
                 "padenie_1" => c.padenie[0] = t(30, 1200),
                 "padenie_2" => c.padenie[1] = t(30, 1200),
                 "padenie_3" => c.padenie[2] = t(30, 1200),
@@ -222,7 +223,7 @@ impl Orehopad {
             legkiy,
             vid,
         });
-        Event::with(if legkiy { EV_OREH_LEGKIY } else { EV_OREH }, i32::from(kolonka))
+        Event::with(if legkiy { EV_OREH_LEGKIY } else { EV_OREH }, nomer(kolonka))
     }
 }
 
@@ -271,7 +272,7 @@ impl Game for Orehopad {
             return Vec::new();
         }
         self.vid.korzinka = kolonka;
-        vec![Event::with(EV_KORZINKA, i32::from(kolonka))]
+        vec![Event::with(EV_KORZINKA, nomer(kolonka))]
     }
 
     fn step(&mut self, rng: &mut dyn Rng) -> Vec<Event> {
@@ -306,7 +307,7 @@ impl Game for Orehopad {
                     v.poymano += 1;
                     v.promahov_podryad = 0;
                     let mut sobytiya = vec![
-                        Event::with(EV_POYMAN, i32::from(oreh.kolonka)),
+                        Event::with(EV_POYMAN, nomer(oreh.kolonka)),
                         Event::with(EV_SCHET, v.poymano as i32),
                     ];
                     sobytiya.extend(v.muzyka.uspeh(oreh.legkiy, v.tsel.saturating_sub(v.poymano)));
@@ -320,7 +321,7 @@ impl Game for Orehopad {
                 } else {
                     v.promahov_podryad += 1;
                     v.faza = Faza::Pauza(self.chisla.pauza);
-                    let mut sobytiya = vec![Event::with(EV_MIMO, i32::from(oreh.kolonka))];
+                    let mut sobytiya = vec![Event::with(EV_MIMO, nomer(oreh.kolonka))];
                     sobytiya.extend(v.muzyka.promah());
                     sobytiya
                 }

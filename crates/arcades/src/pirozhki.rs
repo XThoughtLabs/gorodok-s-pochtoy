@@ -6,8 +6,8 @@
 //! пирожок сам едет на тарелку. Нажатие на сырой пирожок ничего не меняет: он
 //! качается, и кот говорит, что он ещё не готов.
 
-use crate::chisla;
 use crate::muzyka::Muzyka;
+use crate::{chisla, nomer, NAIBOLSHIY_SCHYOT};
 use contract::{codes, Action, Event, Game, Rng, Shape, Status, Target, TargetId, Trigger};
 
 /// Сколько мест на столе. Номера целей: 0, 1, 2 слева направо.
@@ -78,7 +78,7 @@ impl Chisla {
         let itog = chisla::razobrat(tekst, |imya, v| {
             let t = |min, max| chisla::v_predelah(v, min, max) as u32;
             match imya {
-                "tsel" => c.tsel = t(1, 10),
+                "tsel" => c.tsel = t(1, NAIBOLSHIY_SCHYOT),
                 "vypechka_ot_1" => c.vypechka_ot[0] = t(1, 1200),
                 "vypechka_ot_2" => c.vypechka_ot[1] = t(1, 1200),
                 "vypechka_ot_3" => c.vypechka_ot[2] = t(1, 1200),
@@ -189,11 +189,6 @@ impl Default for Pirozhki {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Номер места для события: с единицы.
-fn nomer(mesto: u8) -> i32 {
-    i32::from(mesto) + 1
 }
 
 impl Pirozhki {

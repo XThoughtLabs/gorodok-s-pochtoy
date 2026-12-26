@@ -3,8 +3,9 @@
 # Запуск: web/sobrat.sh <папка со звуками> <куда положить>
 # Один раз до этого: rustup target add wasm32-unknown-unknown
 set -eu
-zvuki=$1
-kuda=$2
+# Пути считаются от папки, где запустили, поэтому раскрываем их до перехода.
+zvuki=$(realpath "$1")
+kuda=$(realpath -m "$2")
 cd "$(dirname "$0")/.."
 # Функции звука движок берёт со страницы, поэтому при сборке их нет.
 RUSTFLAGS="-C link-arg=--import-undefined" cargo build --release --target wasm32-unknown-unknown -p arcades-demo

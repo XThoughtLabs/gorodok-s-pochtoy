@@ -65,9 +65,9 @@ pub fn strelka_podskazki(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
             let (cx, cy, r) = (cx as f32, cy as f32, r as f32);
             // Наверху кнопка «назад» и счёт, поэтому у высокой цели стрелка снизу.
             if cy < 540.0 {
-                strelka(h, cx, cy + r + 150.0 - 30.0 * d, true);
+                strelka(h, cx, cy + r + 125.0 - 30.0 * d, true);
             } else {
-                strelka(h, cx, cy - r - 150.0 + 30.0 * d, false);
+                strelka(h, cx, cy - r - 125.0 + 30.0 * d, false);
             }
         }
     }
@@ -116,6 +116,14 @@ pub fn knopka_nazad(h: &mut dyn Holst) {
         TYOMNYY,
     );
     h.pryamougolnik(NAZAD_X, NAZAD_Y - 16.0, 45.0, 32.0, TYOMNYY);
+}
+
+/// Игра стоит: окно было не активным. Картинка светлеет, посередине большой
+/// треугольник «дальше», продолжает любое касание.
+pub fn pauza(h: &mut dyn Holst) {
+    h.pryamougolnik(0.0, 0.0, 1920.0, 1080.0, BELYY.s_prozrachnostyu(0.45));
+    h.krug(960.0, 540.0, 150.0, BELYY);
+    h.treugolnik((905.0, 450.0), (905.0, 630.0), (1055.0, 540.0), TYOMNYY);
 }
 
 /// Пятиконечная звезда из треугольников.
