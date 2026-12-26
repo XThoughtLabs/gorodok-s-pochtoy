@@ -11,11 +11,15 @@
 //! Что происходит на площади, написано в `square`, задания в домиках ведёт `house`,
 //! аркады ведёт `arcade`.
 
+mod album;
 mod arcade;
 mod evening;
 mod house;
+mod parent;
 mod prank;
 mod square;
+
+pub use parent::Parent;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +44,8 @@ pub enum Scene {
     Arcade(Resident),
     /// Площадь вечером, когда гаснут окошки, и ночью.
     Evening,
+    /// Альбом марок.
+    Album,
 }
 
 impl Scene {
@@ -50,6 +56,7 @@ impl Scene {
             Scene::House(r) => Command::Music(Some(r.music())),
             Scene::Arcade(r) => Command::ArcadeMusic(r),
             Scene::Evening => Command::Music(Some(content::MUSIC_LULLABY)),
+            Scene::Album => Command::Music(Some(content::MUSIC_ALBUM)),
         }
     }
 }
@@ -89,6 +96,9 @@ pub enum Input {
     Today(i32),
     Pause,
     Resume,
+    /// Взрослый изменил настройку. Число писем и громкость приходят и на паузе, остальное
+    /// после возврата из неё.
+    Parent(Parent),
 }
 
 /// Кто или что отвечает движением на нажатие.
@@ -158,6 +168,8 @@ pub enum Command {
     Save {
         op: Op,
         snapshot: Snapshot,
+        /// Переписать оба файла: был сброс.
+        both: bool,
     },
 }
 
@@ -224,11 +236,15 @@ pub struct Game {
     prank: Option<Prank>,
     /// Вечером: в чьих домах ещё горит свет.
     lit: Vec<Resident>,
+    /// Подарок уже начислен, но на площади его ещё не показали.
+    wrapped: Option<Resident>,
+    /// После сброса оба файла сохранения надо переписать, чтобы старое не вернулось.
+    wipe: bool,
     /// Рука показывает, куда нажать.
     pointing: bool,
     paused: bool,
     /// Идёт запись; снимок, который пишется.
-    saving: Option<(Op, Snapshot)>,
+    saving: Option<(Op, Snapshot, bool)>,
     /// Последний записанный снимок. `None`: что лежит на диске, неизвестно.
     saved: Option<Snapshot>,
     /// Самый первый запуск: снимка ещё не было, на заставке писать нечего.
@@ -309,6 +325,8 @@ impl Game {
             stamp_told: false,
             prank: None,
             lit: Vec::new(),
+            wrapped: None,
+            wipe: false,
             pointing: false,
             paused: false,
             saving: None,
@@ -377,7 +395,13 @@ impl Game {
             }
             Scene::Arcade(_) => self.arcade.iter().flat_map(Arcade::targets).collect(),
             Scene::Evening => self.evening_targets(),
+            Scene::Album => town::album_targets(),
         }
+    }
+
+    /// Чей подарок уже начислен, но ещё не показан на площади.
+    pub fn wrapped(&self) -> Option<Resident> {
+        self.wrapped
     }
 
     pub fn life(&self) -> &Life {
@@ -414,6 +438,7 @@ impl Game {
             Scene::House(_) => self.house_hint(),
             Scene::Arcade(_) => self.arcade.as_ref().and_then(Arcade::hint),
             Scene::Evening => self.evening_hint(),
+            Scene::Album => self.pointing.then_some(town::ALBUM_BACK),
         }
     }
 
@@ -485,6 +510,7 @@ impl Game {
                 // И при повторе: так закрытие свёрнутой игры повторяет сорвавшуюся запись.
                 self.save(&mut out);
             }
+            Input::Parent(act) => self.parent(act, &mut out),
             Input::Resume => {
                 if std::mem::take(&mut self.paused) && self.life.is_new_date(self.today) {
                     // Вернулись уже на другой день: прежний закрыт, начатое в нём отменено.
@@ -535,6 +561,7 @@ impl Game {
                     self.sound(content::STAMP, out);
                 }
                 Some(Cue::Gift(r)) => {
+                    self.wrapped = None;
                     out.push(Command::React(Actor::Gift(r)));
                     self.sound(content::GIFT, out);
                 }
@@ -578,6 +605,7 @@ impl Game {
             Scene::Square => self.square_reminder(out),
             Scene::House(r) => self.house_reminder(r, out),
             Scene::Evening => self.evening_reminder(out),
+            Scene::Album => self.pointing = true,
             // У аркады свой счёт тишины.
             Scene::Arcade(_) => {}
         }
@@ -598,6 +626,7 @@ impl Game {
             Scene::House(r) => self.host_greets(r, out),
             Scene::Arcade(r) => self.arcade_opened(r, out),
             Scene::Evening => self.say("lenivets-okoshki", None, out),
+            Scene::Album => self.say("golub-albom", None, out),
         }
     }
 
@@ -711,6 +740,7 @@ impl Game {
             Scene::House(r) => self.act_in_house(r, id, before, out),
             Scene::Arcade(r) => self.act_in_arcade(r, id, out),
             Scene::Evening => self.act_in_the_evening(id, out),
+            Scene::Album => self.act_in_album(id, out),
         }
     }
 
@@ -781,6 +811,7 @@ impl Game {
         out.extend(self.speech.clear().map(Command::Cancel));
         self.entering = None;
         self.leaving = false;
+        self.wrapped = None;
         self.shown = false;
         self.pokes = None;
         self.set_off = None;
@@ -799,8 +830,9 @@ impl Game {
 
     fn finished(&mut self, op: Op, result: OpResult, out: &mut Vec<Command>) {
         // Запись снимка к поколению сцены не привязана.
-        if let Some((_, snapshot)) = self.saving.take_if(|(o, _)| *o == op) {
+        if let Some((_, snapshot, both)) = self.saving.take_if(|(o, ..)| *o == op) {
             if result == OpResult::Done {
+                self.wipe &= !both;
                 self.saved = Some(snapshot);
                 // За время записи состояние могло измениться.
                 self.save(out);
@@ -837,6 +869,8 @@ impl Game {
                     self.life.leave();
                     self.open(Scene::Square, out);
                 }
+                // Альбом не открылся: площадь осталась как была.
+                Scene::Album => self.open(Scene::Square, out),
                 Scene::Square | Scene::Evening => self.open(Scene::Title, out),
                 // Заставка не открылась: дальше идти некуда, причину покажет оболочка.
                 Scene::Title => {}
@@ -855,17 +889,19 @@ impl Game {
     /// запись, вторая не начинается.
     fn save(&mut self, out: &mut Vec<Command>) {
         let snapshot = self.snapshot();
-        if self.saving.is_some() || self.saved.as_ref() == Some(&snapshot) {
+        let known = !self.wipe && self.saved.as_ref() == Some(&snapshot);
+        if self.saving.is_some() || known {
             return;
         }
         // Первый снимок пишется после заставки.
-        if self.scene == Scene::Title && self.first_run {
+        if self.scene == Scene::Title && self.first_run && !self.wipe {
             return;
         }
-        self.first_run = false;
+        self.first_run &= self.wipe;
         let op = self.op();
-        self.saving = Some((op, snapshot.clone()));
-        out.push(Command::Save { op, snapshot });
+        let both = self.wipe;
+        self.saving = Some((op, snapshot.clone(), both));
+        out.push(Command::Save { op, snapshot, both });
     }
 
     /// Сцена открыта: состояние дня меняется только теперь, после удачного перехода.
@@ -888,6 +924,7 @@ impl Game {
             }
             Scene::Arcade(r) => self.set_arcade(r),
             Scene::Evening => self.lit = Resident::ALL.to_vec(),
+            Scene::Album => {}
         }
         self.came_from = from;
     }

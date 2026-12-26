@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::arcade;
-use crate::day::{self, Day, Keep};
+use crate::day::{self, Channel, Day, Keep, LOUDEST};
 use crate::prank::{self, State};
 use crate::tasks;
 use contract::{rng::Xorshift32, Rng};
@@ -125,7 +125,7 @@ impl Shell {
                         self.send(Input::Finished(op, OpResult::Silent));
                     }
                 }
-                Command::Save { op, snapshot } => {
+                Command::Save { op, snapshot, .. } => {
                     let r = if self.fail_save {
                         OpResult::Failed
                     } else {
@@ -245,6 +245,13 @@ impl Shell {
             step += 1;
             self.steps(3 * HINT);
             self.see_the_prank(n);
+            if step.is_multiple_of(4) {
+                self.tap(town::ALBUM);
+                self.steps(3 * HINT);
+                self.tap(town::ALBUM_GIFTS);
+                let back = self.game.hint().unwrap_or(town::ALBUM_BACK);
+                self.tap(back);
+            }
             match self.game.life().day.phase {
                 Phase::Choosing => {
                     let letters = self.game.life().day.letters.clone();
@@ -672,7 +679,7 @@ fn every_hero_grumbles_after_three_taps_in_turn() {
 }
 
 /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
-const NO_PLACE_YET: &[&str] = &["golub-albom"];
+const NO_PLACE_YET: &[&str] = &[];
 
 /// Все реплики, которые прозвучали в пробежке по всем местам игры за много дней.
 fn everything_said() -> std::collections::BTreeSet<&'static str> {
@@ -2038,4 +2045,148 @@ fn evening_that_does_not_load_still_ends_the_day_later() {
         Scene::Evening,
         "окошки можно погасить и без комнаты"
     );
+}
+
+#[test]
+fn album_opens_from_any_moment_of_the_day_and_changes_nothing() {
+    for phase in [
+        Phase::Choosing,
+        Phase::Road(Resident::Kot),
+        Phase::Free,
+        Phase::Evening,
+    ] {
+        let mut snapshot = free_play();
+        snapshot.life.day.date = Some(5);
+        snapshot.life.day.phase = phase;
+        snapshot.life.day.letters = vec![Resident::Enot, Resident::Belka];
+        let mut s = Shell::new(Some(snapshot));
+        s.send(Input::Today(5));
+        s.tap(town::PLAY);
+        let before = s.game.life().clone();
+        s.tap(town::ALBUM);
+        assert_eq!(s.game.scene(), Scene::Album);
+        assert_eq!(*s.lines().last().unwrap(), "golub-albom");
+        for t in s.game.targets().into_iter().skip(1) {
+            let count = s.log.len();
+            s.tap(t.id);
+            assert!(s.log.len() > count, "место альбома молчит");
+        }
+        assert_eq!(s.game.hint(), None);
+        s.steps(HINT);
+        assert_eq!(s.game.hint(), Some(town::ALBUM_BACK));
+        s.tap(town::ALBUM_BACK);
+        assert_eq!(s.game.scene(), Scene::Square);
+        assert_eq!(*s.game.life(), before);
+    }
+}
+
+#[test]
+fn gift_is_wrapped_only_until_the_pigeon_shows_it() {
+    let mut snapshot = free_play();
+    snapshot.life.keep.gifts[Resident::Kot.index()] = 1;
+    snapshot.life.day.date = Some(5);
+    snapshot.life.day.reward = Some(Reward {
+        who: Resident::Kot,
+        letter: true,
+        gift: true,
+        next: Phase::Free,
+    });
+    let mut s = Shell::with_voice(Some(snapshot));
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    assert_eq!(s.game.wrapped(), Some(Resident::Kot));
+    // Голубя перебили: ушли в альбом. Подарок уже стоит на площади.
+    s.tap(town::ALBUM);
+    s.tap(town::ALBUM_BACK);
+    assert_eq!(s.game.wrapped(), None);
+}
+
+/// Взрослый: пауза, настройка, возврат. Сбросы приходят уже после возврата.
+fn adult(s: &mut Shell, act: Parent) {
+    s.send(Input::Pause);
+    s.send(Input::Resume);
+    s.send(Input::Parent(act));
+}
+
+#[test]
+fn letters_and_volume_are_kept_and_never_leave_their_limits() {
+    let mut s = Shell::on_square();
+    s.send(Input::Pause);
+    for (n, kept) in [(0, 1), (2, 2), (9, 3)] {
+        s.send(Input::Parent(Parent::Letters(n)));
+        assert_eq!(s.saved.last().unwrap().life.settings.letters, kept);
+    }
+    for c in [Channel::Voice, Channel::Music, Channel::Effects] {
+        for (n, kept) in [(0, 0), (3, 3), (200, LOUDEST)] {
+            s.send(Input::Parent(Parent::Volume(c, n)));
+            assert_eq!(s.saved.last().unwrap().life.settings.volume(c), kept);
+        }
+    }
+}
+
+#[test]
+fn adult_wakes_the_sleeping_town_even_when_the_clock_went_back() {
+    let mut snapshot = at_sunset();
+    snapshot.life.day.phase = Phase::Night;
+    snapshot.life.day.date = Some(900);
+    let mut s = Shell::new(Some(snapshot));
+    s.send(Input::Today(5));
+    s.tap(town::NIGHT);
+    assert_eq!(s.game.scene(), Scene::Title);
+    adult(&mut s, Parent::Wake);
+    assert!(!s.game.asleep());
+    s.tap(town::PLAY);
+    assert_eq!(s.game.life().day.phase, Phase::Choosing);
+    assert_eq!(s.game.life().day.date, Some(5));
+    // Днём будить некого.
+    let before = s.game.life().clone();
+    adult(&mut s, Parent::Wake);
+    assert_eq!(*s.game.life(), before);
+}
+
+#[test]
+fn reset_of_the_day_keeps_stamps_and_reset_of_the_game_keeps_nothing() {
+    let mut snapshot = free_play();
+    snapshot.life.day.date = Some(5);
+    snapshot.life.day.games = 2;
+    snapshot.life.keep.stamps[1] = 4;
+    snapshot.life.settings.music = 1;
+    for act in [Parent::ResetDay, Parent::ResetGame] {
+        let mut s = Shell::new(Some(snapshot.clone()));
+        s.send(Input::Today(5));
+        s.tap(town::PLAY);
+        s.log.clear();
+        adult(&mut s, act);
+        let both = |c: &Command| matches!(c, Command::Save { both: true, .. });
+        assert!(s.log.iter().any(both), "переписываются оба файла");
+        let day = act == Parent::ResetDay;
+        let place = if day { Scene::Square } else { Scene::Title };
+        assert_eq!(s.game.scene(), place);
+        let life = s.game.life();
+        assert_eq!(life.day.games, 0);
+        assert_eq!(life.keep.stamps[1], if day { 4 } else { 0 });
+        assert_eq!(life.settings.music, if day { 1 } else { LOUDEST });
+        assert_eq!(life.keep.first_day_over, day);
+        let kept = s.saved.last().unwrap();
+        assert_eq!(kept.life.keep.stamps, life.keep.stamps);
+        s.log.clear();
+        s.tap(if day { town::BELL } else { town::PLAY });
+        assert_eq!(s.game.scene(), Scene::Square);
+        assert!(!s.log.iter().any(both), "оба файла переписываются один раз");
+    }
+}
+
+#[test]
+fn failed_rewrite_after_a_reset_is_tried_again() {
+    let mut s = Shell::on_square();
+    s.fail_save = true;
+    adult(&mut s, Parent::ResetDay);
+    s.fail_save = false;
+    s.log.clear();
+    s.tap(town::ALBUM);
+    s.tap(town::ALBUM_BACK);
+    assert!(s
+        .log
+        .iter()
+        .any(|c| matches!(c, Command::Save { both: true, .. })));
 }

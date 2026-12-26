@@ -45,9 +45,30 @@ pub struct Sounds {
     /// Чья запись голоса звучит. Голос всегда один.
     voice: Option<String>,
     duck: Duck,
+    volumes: Volumes,
+    /// Громкость музыки сменили: её надо сказать тому, что уже играет.
+    retune: bool,
     /// Секунды активного времени.
     now: f64,
     silent: bool,
+}
+
+/// Громкость, которую выбрал взрослый: доли от обычной, от 0 до 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Volumes {
+    pub voice: f32,
+    pub music: f32,
+    pub effects: f32,
+}
+
+impl Default for Volumes {
+    fn default() -> Volumes {
+        Volumes {
+            voice: 1.0,
+            music: 1.0,
+            effects: 1.0,
+        }
+    }
 }
 
 /// Насколько музыка стихла под речь: 1 это полная громкость.
@@ -161,14 +182,14 @@ impl Sounds {
             }
         }
         audio::stop_sound(&l.sound);
-        audio::play_sound(&l.sound, params(false, volume));
+        audio::play_sound(&l.sound, params(false, volume * self.volumes.effects));
     }
 
     /// Звук нажатия: у него своё место, другие эффекты его не вытесняют.
     pub fn play_tap(&self, code: &str, volume: f32) {
         if let (false, Some(l)) = (self.silent, self.map.get(code)) {
             audio::stop_sound(&l.sound);
-            audio::play_sound(&l.sound, params(false, volume));
+            audio::play_sound(&l.sound, params(false, volume * self.volumes.effects));
         }
     }
 
@@ -178,7 +199,8 @@ impl Sounds {
         self.stop_voice();
         let l = self.map.get(code)?;
         if !self.silent {
-            audio::play_sound(&l.sound, params(false, VOICE_VOLUME));
+            let volume = VOICE_VOLUME * self.volumes.voice;
+            audio::play_sound(&l.sound, params(false, volume));
             self.voice = Some(code.to_string());
         }
         Some(l.seconds)
@@ -197,7 +219,7 @@ impl Sounds {
             return;
         }
         if let Some(l) = self.map.get(code) {
-            audio::play_sound(&l.sound, params(true, volume));
+            audio::play_sound(&l.sound, params(true, volume * self.volumes.effects));
             self.looping.push(code.to_string());
         }
     }
@@ -238,7 +260,7 @@ impl Sounds {
             audio::stop_sound(&l.sound);
         }
         if let Some(l) = self.map.get(code) {
-            audio::play_sound(&l.sound, params(true, MUSIC_VOLUME * self.duck.0));
+            audio::play_sound(&l.sound, params(true, self.music_volume()));
         }
     }
 
@@ -246,7 +268,7 @@ impl Sounds {
     /// его последних нот.
     pub fn play_intro(&mut self, code: &str) {
         if let (false, Some(l)) = (self.silent, self.map.get(code)) {
-            audio::play_sound(&l.sound, params(false, MUSIC_VOLUME * self.duck.0));
+            audio::play_sound(&l.sound, params(false, self.music_volume()));
             self.intro = Some(Intro {
                 code: code.to_string(),
                 level: 1.0,
@@ -264,7 +286,14 @@ impl Sounds {
 
     /// Громкость музыки сейчас: под речь она тише.
     pub fn music_volume(&self) -> f32 {
-        MUSIC_VOLUME * self.duck.0
+        MUSIC_VOLUME * self.duck.0 * self.volumes.music
+    }
+
+    /// Громкость, которую выбрал взрослый. Музыка меняется сразу, остальное со следующего
+    /// звука.
+    pub fn set_volumes(&mut self, volumes: Volumes) {
+        self.retune |= volumes.music != self.volumes.music;
+        self.volumes = volumes;
     }
 
     /// Включает часть мелодии, которую по слоям ведёт сама сцена. На паузе молчит.
@@ -295,6 +324,7 @@ impl Sounds {
     pub fn tick(&mut self, seconds: f32) {
         self.now += seconds as f64;
         let ducked = self.duck.tick(self.voice.is_some(), seconds);
+        let ducked = ducked | std::mem::take(&mut self.retune);
         let volume = self.music_volume();
         if let Some(i) = &mut self.intro {
             let level = i.tick(seconds / FADE_OUT).or(ducked.then_some(i.level));

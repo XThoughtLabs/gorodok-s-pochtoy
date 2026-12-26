@@ -11,7 +11,8 @@
 | `assets/zastavka/*` | заставка «Письма в тележку»: небо, холмы, луг, тележка с письмами, марки с буквами, кнопка | тележка, конверт, звезда, небо и холмы нарисованы для этой игры; луг собран своей программой из красок картинки площади; марки, солнце, облака, камешек и кнопка нарисованы программой | Apache 2.0, см. `assets/LICENSE` |
 | `assets/predmety/*` | конверт, марка, рука, кузнечик, куст, орехи, корзинка, шестерёнки, пирог и другие предметы заданий | нарисованы для этой игры | Apache 2.0, см. `assets/LICENSE` |
 | `assets/zvuki/*` | короткие звуки, кроме названных в `zvuki.md` | посчитаны своей программой для этой игры | Apache 2.0, см. `assets/LICENSE` |
+| `assets/shrift/*` | шрифт Nunito, толщина 800: латиница и кириллица сложены в один файл | [Nunito](https://github.com/googlefonts/nunito), © 2014 The Nunito Project Authors, взят из пакета `@fontsource/nunito` 6.0.0 | SIL Open Font 1.1, текст в `licenses/ofl-nunito.txt` |
 | `assets/data/lines.json` | слова героев | написаны для этой игры | Apache 2.0, см. `assets/LICENSE` |
 | `assets/manifest.json` | список файлов игры | пишет инструмент `podgotovka` | Apache 2.0, см. `assets/LICENSE` |
 
-Буквы на марках заставки (`assets/zastavka/marki.png`) сделаны шрифтом [Nunito](https://github.com/googlefonts/nunito) (лицензия SIL Open Font 1.1) и лежат картинкой: сам шрифт в игру не входит.
+Буквы на марках заставки (`assets/zastavka/marki.png`) сделаны шрифтом [Nunito](https://github.com/googlefonts/nunito) (лицензия SIL Open Font 1.1) и лежат картинкой. Сам шрифт лежит в `assets/shrift` для настроек взрослого и чисел в альбоме.

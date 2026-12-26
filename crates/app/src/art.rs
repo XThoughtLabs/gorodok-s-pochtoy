@@ -5,7 +5,7 @@ use arcades_view::resursy;
 use gorodok_core::content::Resident;
 use gorodok_core::tasks::nuts;
 use kit::assets::{self, Manifest};
-use kit::gfx::{PuppetLoading, PuppetSprite};
+use kit::gfx::{load_font, Font, PuppetLoading, PuppetSprite};
 use macroquad::texture::Texture2D;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -80,6 +80,12 @@ pub struct Town {
     pub stool: Texture2D,
     pub sign: Texture2D,
     pub moon: Texture2D,
+    pub album: Texture2D,
+    pub garland: Texture2D,
+    /// Кнопка «назад», та же, что в аркадах.
+    pub back: Texture2D,
+    /// Шрифт настроек взрослого и чисел в альбоме.
+    pub font: Font,
     pub flowers: Texture2D,
     pub bench: Texture2D,
     pub lamp: Texture2D,
@@ -116,6 +122,9 @@ pub fn town_codes() -> Vec<String> {
             "taburetka",
             "tablichka",
             "luna",
+            "albom",
+            "flazhki",
+            "knopka-nazad",
             "klumba",
             "skameyka",
             "fonar",
@@ -233,7 +242,10 @@ pub fn needed_animations(r: Option<Resident>) -> &'static [&'static str] {
     }
 }
 
+const FONT: &str = "shrift/nunito-800.ttf";
+
 enum Job {
+    Font,
     Picture(String),
     Hero(Resident),
 }
@@ -244,6 +256,7 @@ pub struct Loading {
     pictures: BTreeMap<String, Texture2D>,
     /// Житель, у которого загружены ещё не все части.
     hero: Option<PuppetLoading>,
+    font: Option<Font>,
     residents: Vec<PuppetSprite>,
     pub pigeon: PuppetSprite,
 }
@@ -259,10 +272,12 @@ impl Loading {
             jobs.push_back(Job::Hero(r));
         }
         jobs.extend(rest.into_iter().map(Job::Picture));
+        jobs.push_back(Job::Font);
         Loading {
             jobs,
             pictures: BTreeMap::new(),
             hero: None,
+            font: None,
             residents: Vec::new(),
             pigeon,
         }
@@ -273,6 +288,7 @@ impl Loading {
     pub async fn step(&mut self, manifest: &Manifest) -> Result<bool, String> {
         match self.jobs.front() {
             None => return Ok(false),
+            Some(Job::Font) => self.font = Some(load_font(FONT).await?),
             Some(Job::Picture(code)) => {
                 let picture = image(manifest, code).await?;
                 self.pictures.insert(code.clone(), picture);
@@ -302,6 +318,7 @@ impl Loading {
 
     /// Собирает площадь, когда загружено всё.
     pub fn finish(mut self, manifest: &Manifest) -> Result<Town, String> {
+        let font = self.font.take().ok_or("ne zagruzhen shrift")?;
         let mut take = |code: &str| {
             self.pictures
                 .remove(code)
@@ -361,6 +378,10 @@ impl Loading {
             stool: take("taburetka")?,
             sign: take("tablichka")?,
             moon: take("luna")?,
+            album: take("albom")?,
+            garland: take("flazhki")?,
+            back: take("knopka-nazad")?,
+            font,
             flowers: take("klumba")?,
             bench: take("skameyka")?,
             lamp: take("fonar")?,

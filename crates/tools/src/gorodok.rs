@@ -34,7 +34,7 @@ const THINGS: [(&str, &str, u32); 6] = [
 ];
 
 /// Предметы заданий: код, путь внутри исходников, во сколько раз уменьшить.
-const TASK_THINGS: [(&str, &str, u32); 26] = [
+const TASK_THINGS: [(&str, &str, u32); 27] = [
     (
         "kuznechik",
         "meshy/zadaniya-domov/kuznechik-vyrezano.png",
@@ -59,6 +59,7 @@ const TASK_THINGS: [(&str, &str, u32); 26] = [
     ("ruka", "gorodok/vyrezano/ruka-ukazatel.png", 2),
     ("zvezda", "gorodok/vyrezano/zvezda.png", 4),
     ("luna", "gorodok/vyrezano/luna.png", 1),
+    ("albom", "predmety/vyrezano/albom.png", 3),
     ("karusel", "predmety/vyrezano/karusel.png", 2),
     ("chasy", "predmety/chasy-s-deleniyami-1024.png", 2),
     (
@@ -119,7 +120,7 @@ const ROOMS: [(&str, &str, &str); 5] = [
 ];
 
 /// Музыка: утверждённый список лежит в `zvuki/spisok.json`.
-const MUSIC: [&str; 12] = [
+const MUSIC: [&str; 13] = [
     "muz-zastavka",
     "muz-ploshchad",
     "muz-ugol",
@@ -130,6 +131,7 @@ const MUSIC: [&str; 12] = [
     "muz-dom-drakonchik",
     "muz-dom-lenivets",
     "muz-vecher",
+    "muz-albom",
     "muz-kolybelnaya",
     "muz-pismo-doshlo",
 ];
@@ -298,10 +300,18 @@ pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String
     }
 
     // Спальня Ленивца это и есть место его игры, вторая копия не нужна.
-    put.manifest.images.insert(
-        "fon-lenivets".to_string(),
-        "arcades/podushki/fon.jpg".to_string(),
-    );
+    // И кнопка «назад» в альбоме та же, что в аркадах.
+    for (code, file) in [
+        ("fon-lenivets", "arcades/podushki/fon.jpg"),
+        ("knopka-nazad", "arcades/obshchee/knopka-nazad.png"),
+    ] {
+        let images = &mut put.manifest.images;
+        images.insert(code.to_string(), file.to_string());
+    }
+    make_dir(&out.join("shrift"))?;
+    let font = src.join("shrift/nunito-800.ttf");
+    std::fs::copy(&font, out.join("shrift/nunito-800.ttf"))
+        .map_err(|e| format!("{}: {e}", font.display()))?;
 
     make_dir(&out.join("predmety"))?;
     put.folder = "predmety";

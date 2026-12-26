@@ -10,11 +10,17 @@ use contract::{CANVAS_H, CANVAS_W};
 use macroquad::color::Color;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
 use macroquad::shapes::{draw_circle_lines, draw_rectangle};
-use macroquad::text::{draw_text_ex, TextParams};
+use macroquad::text::{draw_text_ex, load_ttf_font_from_bytes, measure_text, TextParams};
 use macroquad::texture::{draw_texture_ex, DrawTextureParams, FilterMode, Texture2D};
 use macroquad::window::{screen_height, screen_width};
 
 pub use macroquad::color::colors;
+pub use macroquad::text::Font;
+
+/// Загружает шрифт из файла TTF.
+pub async fn load_font(rel: &str) -> Result<Font, String> {
+    load_ttf_font_from_bytes(&load_bytes(rel).await?).map_err(|e| format!("{rel}: {e:?}"))
+}
 
 /// Кукла вместе с её картинками.
 pub struct PuppetSprite {
@@ -220,6 +226,50 @@ impl Painter {
     /// Закрашенный круг.
     pub fn disc(&self, x: f32, y: f32, r: f32, color: Color) {
         self.image(&self.disc, x - r, y - r, 2.0 * r, 2.0 * r, color);
+    }
+
+    /// Прямоугольник холста с круглыми углами. Цвет непрозрачный: части лежат внахлёст.
+    pub fn round_rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+        let r = r.min(w / 2.0).min(h / 2.0);
+        self.rect(x + r, y, w - 2.0 * r, h, color);
+        self.rect(x, y + r, w, h - 2.0 * r, color);
+        for (cx, cy) in [
+            (x + r, y + r),
+            (x + w - r, y + r),
+            (x + r, y + h - r),
+            (x + w - r, y + h - r),
+        ] {
+            self.disc(cx, cy, r, color);
+        }
+    }
+
+    /// Строка текста в точках холста: `y` это низ букв, `align` говорит, какая доля строки
+    /// лежит левее `x` (0 от левого края, 0,5 по середине, 1 до правого).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &self,
+        font: &Font,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Color,
+        align: f32,
+    ) {
+        let (sx, sy) = self.view.to_screen(x, y);
+        let px = (size * self.view.scale).round().max(6.0) as u16;
+        let wide = measure_text(text, Some(font), px, 1.0).width;
+        draw_text_ex(
+            text,
+            sx - wide * align,
+            sy,
+            TextParams {
+                font: Some(font),
+                font_size: px,
+                color: self.shaded(color),
+                ..Default::default()
+            },
+        );
     }
 
     /// Закрашивает весь экран: занавес между сценами.

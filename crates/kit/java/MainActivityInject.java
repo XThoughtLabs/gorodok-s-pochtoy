@@ -8,6 +8,10 @@
             case KeyEvent.KEYCODE_VOLUME_DOWN:
             case KeyEvent.KEYCODE_VOLUME_MUTE:
                 return false;
+            // «Назад» игру не закрывает: ребёнок задевает эту кнопку и жест. Выход есть в
+            // настройках взрослого.
+            case KeyEvent.KEYCODE_BACK:
+                return true;
             default:
                 return super.dispatchKeyEvent(event);
         }

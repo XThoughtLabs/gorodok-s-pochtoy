@@ -106,11 +106,49 @@ pub struct Keep {
 pub struct Settings {
     /// Писем в день: от одного до трёх.
     pub letters: u8,
+    /// Громкость от нуля до [`LOUDEST`].
+    pub voice: u8,
+    pub music: u8,
+    pub effects: u8,
+}
+
+/// Громкость, с которой игра начинает.
+pub const LOUDEST: u8 = 5;
+
+/// Что звучит: каждому своя громкость.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Voice,
+    Music,
+    Effects,
+}
+
+impl Settings {
+    pub fn volume(&self, c: Channel) -> u8 {
+        match c {
+            Channel::Voice => self.voice,
+            Channel::Music => self.music,
+            Channel::Effects => self.effects,
+        }
+    }
+
+    pub fn volume_mut(&mut self, c: Channel) -> &mut u8 {
+        match c {
+            Channel::Voice => &mut self.voice,
+            Channel::Music => &mut self.music,
+            Channel::Effects => &mut self.effects,
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { letters: 3 }
+        Settings {
+            letters: 3,
+            voice: LOUDEST,
+            music: LOUDEST,
+            effects: LOUDEST,
+        }
     }
 }
 
@@ -140,6 +178,10 @@ impl Life {
             self.keep.rng = Xorshift32::new(seed).state();
         }
         self.settings.letters = self.settings.letters.clamp(1, 3);
+        for c in [Channel::Voice, Channel::Music, Channel::Effects] {
+            let v = self.settings.volume_mut(c);
+            *v = (*v).min(LOUDEST);
+        }
         for r in Resident::ALL {
             let i = r.index();
             self.keep.gifts[i] = self.keep.gifts[i].min(MAX_GIFTS);
@@ -580,7 +622,11 @@ mod tests {
                 levels: [Level { step: 9, clean: 9 }; 6],
                 ..Keep::default()
             },
-            settings: Settings { letters: 0 },
+            settings: Settings {
+                letters: 0,
+                voice: 77,
+                ..Settings::default()
+            },
         }
         .tidy(0);
         assert_eq!(l.day.letters, [Resident::Enot]);

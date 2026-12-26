@@ -1,10 +1,14 @@
 //! Рисование сцен по состоянию ядра. Ничего в игре не меняет.
 
+mod album;
 mod evening;
+mod parent;
 mod prank;
 mod room;
 
+pub use album::album;
 pub use evening::{sky, NIGHT};
+pub use parent::{gear, parent};
 pub use room::{rests, room};
 
 use crate::art::{anim, PrankArt, Town};
@@ -80,6 +84,33 @@ fn house_spot(r: Resident) -> Spot {
     }
 }
 
+/// Середина верёвки с флажками и её ширина, в долях картинки дома.
+fn garland_place(r: Resident) -> (f32, f32, f32) {
+    match r {
+        Resident::Enot => (0.35, 0.44, 0.56),
+        Resident::Belka => (0.66, 0.47, 0.50),
+        Resident::Yozh => (0.60, 0.47, 0.60),
+        Resident::Kot => (0.74, 0.40, 0.46),
+        Resident::Drakonchik => (0.68, 0.45, 0.56),
+        Resident::Lenivets => (0.40, 0.30, 0.40),
+    }
+}
+
+/// Клумба стоит с другой стороны крыльца, чем житель: середина низа.
+fn flower_bed_place(r: Resident) -> (f32, f32) {
+    match r {
+        Resident::Enot => (588.0, 344.0),
+        Resident::Belka => (832.0, 342.0),
+        Resident::Yozh => (1330.0, 346.0),
+        Resident::Kot => (590.0, 1066.0),
+        Resident::Drakonchik => (800.0, 1066.0),
+        Resident::Lenivets => (1350.0, 1066.0),
+    }
+}
+
+/// Через сколько секунд подарок раскрывается.
+const GIFT_OPENS: f32 = 1.5;
+
 const RESIDENT_HEIGHT: f32 = 118.0;
 const POST: Spot = spot(880.0, 690.0, 350.0);
 const FOUNTAIN: Spot = spot(700.0, 270.0, 192.0);
@@ -90,12 +121,13 @@ const STOOL: Spot = spot(1158.0, 632.0, 52.0);
 const SIGN: Spot = spot(1275.0, 690.0, 74.0);
 const FLOWERS: Spot = spot(1220.0, 985.0, 150.0);
 const BENCH: Spot = spot(1735.0, 640.0, 130.0);
-const LAMPS: [Spot; 2] = [spot(185.0, 640.0, 58.0), spot(1645.0, 640.0, 58.0)];
+/// Правый фонарь за скамейкой: перед ней лежит альбом.
+const LAMPS: [Spot; 2] = [spot(185.0, 640.0, 58.0), spot(1850.0, 640.0, 58.0)];
 const CART_W: f32 = 212.0;
 const PIGEON_HEIGHT: f32 = 150.0;
 /// Крупный конверт во время дороги: середина и ширина.
 const BIG_ENVELOPE: (f32, f32, f32) = (345.0, 545.0, 224.0);
-/// Место альбома: сюда улетает марка.
+/// Место альбома, середина: сюда улетает марка.
 const ALBUM: (f32, f32) = (1600.0, 545.0);
 
 struct Pen<'a> {
@@ -289,12 +321,68 @@ impl Pen<'_> {
                 continue;
             };
             let s = house_spot(r);
-            let w = 120.0 * pop(age / 0.5);
+            // Коробка раскрывается, и на её месте остаётся украшение.
+            let w = 120.0 * pop(age / 0.5) * (1.0 - ease((age - GIFT_OPENS) / 0.35));
             let y = s.base + 20.0 - hop(age / 2.0) * 30.0;
             self.shadow(s.x, s.base + 16.0, 62.0);
             self.stars(s.x, y - 60.0, age / 2.2, 8);
             self.put(&self.art.props.gift, &spot(s.x, y, w), 1.0);
         }
+    }
+
+    /// Насколько уже видно украшение номер `n` у этого дома: каждый подарок это одно.
+    fn decoration(&self, r: Resident, n: u8) -> f32 {
+        let got = self.m.game.life().keep.gifts[r.index()];
+        if got != n {
+            return if got > n { 1.0 } else { 0.0 };
+        }
+        match self.m.reactions.age(Actor::Gift(r), self.m.now) {
+            Some(age) => pop((age - GIFT_OPENS) / 0.4),
+            None if self.m.game.wrapped() == Some(r) => 0.0,
+            None => 1.0,
+        }
+    }
+
+    /// Первый подарок: флажки на доме.
+    fn garland(&self, r: Resident, (x, y, w, h): (f32, f32, f32, f32)) {
+        let size = self.decoration(r, 1);
+        if size <= 0.0 {
+            return;
+        }
+        let (cx, cy, wide) = garland_place(r);
+        let t = &self.art.garland;
+        let gw = wide * w * size;
+        let sway = (self.m.now * 1.4 + r.index() as f32).sin() * 1.3;
+        let (gx, gy) = (x + cx * w, y + cy * h);
+        self.painter.image_rotated(
+            t,
+            gx - gw / 2.0,
+            gy,
+            gw,
+            height(t, gw),
+            sway,
+            (gx, gy),
+            WHITE,
+        );
+    }
+
+    /// Второй подарок: маленькая клумба у крыльца.
+    fn flower_bed(&self, r: Resident) {
+        let size = self.decoration(r, 2);
+        if size > 0.0 {
+            let (x, base) = flower_bed_place(r);
+            self.shadow(x, base - 6.0, 44.0 * size);
+            self.put(&self.art.flowers, &spot(x, base, 84.0), size);
+        }
+    }
+
+    fn album(&self) {
+        let (x, y) = ALBUM;
+        let w = 150.0 * pressed_scale(self.m, town::ALBUM);
+        let t = &self.art.album;
+        let h = height(t, w);
+        self.shadow(x, y + h * 0.42, w * 0.5);
+        self.painter.image(t, x - w / 2.0, y - h / 2.0, w, h, WHITE);
     }
 
     /// Рука показывает, куда нажать.
@@ -342,6 +430,7 @@ impl Pen<'_> {
         }
         let place = self.put(t, &s, scale);
         self.windows(r, place);
+        self.garland(r, place);
     }
 
     /// Дым из трубы: клубы поднимаются, растут и тают. Рисуется под домом.
@@ -541,6 +630,8 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
         Bench,
         Lamp(usize),
         Cart,
+        Album,
+        FlowerBed(Resident),
         Mess,
         Prankster,
     }
@@ -559,10 +650,12 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
         (LAMPS[0].base, Thing::Lamp(0)),
         (LAMPS[1].base, Thing::Lamp(1)),
         (m.cart.at.y, Thing::Cart),
+        (ALBUM.1 + 50.0, Thing::Album),
     ];
     for r in Resident::ALL {
         things.push((house_spot(r).base, Thing::House(r)));
         things.push((town::porch(r).y, Thing::Resident(r)));
+        things.push((flower_bed_place(r).1, Thing::FlowerBed(r)));
     }
     if let Some(p) = m.game.prank() {
         things.push((p.spot().y - 1.0, Thing::Mess));
@@ -597,6 +690,8 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
                 pen.lamp_light(place);
             }
             Thing::Cart => pen.cart(),
+            Thing::Album => pen.album(),
+            Thing::FlowerBed(r) => pen.flower_bed(r),
             Thing::Mess => pen.mess(),
             Thing::Prankster => pen.prankster(),
         }

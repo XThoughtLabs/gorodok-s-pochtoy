@@ -43,6 +43,34 @@ unsafe fn call(
     (!answer.is_null()).then_some(answer)
 }
 
+/// Закрывает окно игры: выход, который выбрал взрослый. Функция выхода движка на Android
+/// ничего не делает.
+pub fn finish() {
+    // SAFETY: как в `read_asset`; `finish` можно звать из любого потока.
+    unsafe {
+        let env = attach_jni_env();
+        let jni = &**env;
+        let (Some(class_of), Some(method_of), Some(run)) =
+            (jni.GetObjectClass, jni.GetMethodID, jni.CallVoidMethod)
+        else {
+            return;
+        };
+        let class = class_of(env, ACTIVITY);
+        let method = method_of(env, class, c"finish".as_ptr(), c"()V".as_ptr());
+        if !method.is_null() {
+            run(env, ACTIVITY, method);
+        }
+        if let (Some(check), Some(clear)) = (jni.ExceptionCheck, jni.ExceptionClear) {
+            if check(env) != 0 {
+                clear(env);
+            }
+        }
+        if let Some(delete) = jni.DeleteLocalRef {
+            delete(env, class);
+        }
+    }
+}
+
 /// Читает файл из APK целиком.
 pub fn read_asset(path: &str) -> Result<Vec<u8>, String> {
     let name = CString::new(path).map_err(|_| "негодное имя".to_string())?;

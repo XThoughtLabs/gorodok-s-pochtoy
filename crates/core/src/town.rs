@@ -27,6 +27,11 @@ pub const DOOR: TargetId = TargetId(2);
 pub const HOST: TargetId = TargetId(3);
 /// Картинка аркады в комнате.
 pub const TICKET: TargetId = TargetId(4);
+/// Альбом марок на площади, кнопка «назад» и подарки внутри него.
+pub const ALBUM: TargetId = TargetId(6);
+pub const ALBUM_BACK: TargetId = TargetId(7);
+pub const ALBUM_GIFTS: TargetId = TargetId(8);
+const ALBUM_STAMPS: u32 = 50;
 /// Весь экран: ночью на любое нажатие отвечает сверчок.
 pub const NIGHT: TargetId = TargetId(5);
 pub const POST: TargetId = TargetId(10);
@@ -112,10 +117,44 @@ pub fn square_targets(phase: Phase, letters: &[Resident]) -> Vec<Target> {
         rect(FOUNTAIN, 620, 90, 160, 180),
         rect(TREE, 1140, 80, 160, 190),
         rect(BELL, 620, 810, 160, 180),
+        rect(ALBUM, 1520, 465, 160, 160),
         // Земля на весь холст, а не до безопасной области: дорога видна и по краям, и
         // нажатие на неё не должно оставаться без ответа.
         rect(GROUND, 0, 0, CANVAS_W, CANVAS_H),
     ]);
+    all
+}
+
+/// Места альбома: слева и справа по три.
+const PAGE_CELL: (i32, i32) = (690, 250);
+
+/// Место жителя в альбоме. Ленивцу писем не носят, на его месте подарки городку.
+pub fn album_place(r: Resident) -> Target {
+    let i = r.index() as i32;
+    let (w, h) = PAGE_CELL;
+    let id = match r {
+        Resident::Lenivets => ALBUM_GIFTS,
+        _ => TargetId(ALBUM_STAMPS + r.index() as u32),
+    };
+    rect(id, 240 + (i / 3) * (w + 60), 200 + (i % 3) * (h + 40), w, h)
+}
+
+/// Чьё место в альбоме нажали.
+pub fn stamp_of(id: TargetId) -> Option<Resident> {
+    let i = id.0.checked_sub(ALBUM_STAMPS)?;
+    let r = Resident::ALL.get(i as usize).copied()?;
+    (r != Resident::Lenivets).then_some(r)
+}
+
+/// Кнопка «назад» на том же месте, что и в аркадах.
+pub fn album_targets() -> Vec<Target> {
+    let (cx, cy, r) = crate::arcade::BACK_AT;
+    let mut all = vec![Target {
+        id: ALBUM_BACK,
+        shape: Shape::Circle { cx, cy, r },
+        trigger: Trigger::OnRelease,
+    }];
+    all.extend(Resident::ALL.map(album_place));
     all
 }
 

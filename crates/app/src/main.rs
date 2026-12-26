@@ -15,6 +15,7 @@ mod dates;
 mod files;
 mod journal;
 mod motion;
+mod parent;
 mod stage;
 mod title;
 mod view;
@@ -26,23 +27,26 @@ use band::Band;
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
-use gorodok_core::day::Phase;
-use gorodok_core::game::{Command, Game, Input, Op, OpResult, Scene};
-use gorodok_core::lines;
+use gorodok_core::day::{Channel, Phase, LOUDEST};
+use gorodok_core::game::{Command, Game, Input, Op, OpResult, Parent, Scene};
+use gorodok_core::lines::{self, Speaker};
+use gorodok_core::save::LoadStatus;
 use gorodok_core::tasks;
 use gorodok_core::town::{self, Point};
 use journal::Journal;
 use kit::assets::{self, Manifest};
+use kit::canvas::Viewport;
 use kit::clock::StepClock;
 use kit::gesture::{Gestures, Outcome, RawInput};
 use kit::gfx::{colors, Painter};
-use kit::sound::Sounds;
+use kit::sound::{Sounds, Volumes};
 use kit::wav;
 use macroquad::color::Color;
 use macroquad::miniquad;
 use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride, Slides};
+use parent::Decision;
 use stage::Stage;
 use std::time::{Duration, Instant};
 use title::Title;
@@ -264,6 +268,14 @@ struct Shell {
     told_shown: bool,
     store: Store,
     save_failed: bool,
+    /// Как прочиталось сохранение при запуске.
+    loaded: LoadStatus,
+    /// Взрослый замок и настройки.
+    parent: parent::Parent,
+    /// Сколько ещё звучит проба громкости голоса.
+    sample_left: f32,
+    /// Взрослый вышел из игры.
+    quit: bool,
     journal: Journal,
     now: f32,
     taps: u32,
@@ -359,9 +371,13 @@ impl Shell {
                     part: self.curtain.alpha(),
                 };
             }
-            Command::Save { op, snapshot } => {
+            Command::Save { op, snapshot, both } => {
                 let begin = Instant::now();
-                let result = self.store.write(&snapshot);
+                let mut result = self.store.write(&snapshot);
+                if both && result.is_ok() {
+                    // Файлы пишутся по очереди: вторая запись попадает во второй.
+                    result = self.store.write(&snapshot);
+                }
                 let took = begin.elapsed().as_millis();
                 self.save_failed = result.is_err();
                 let result = match result {
@@ -421,6 +437,10 @@ impl Shell {
                     vec![r.music().to_string()],
                     art::load_room(&self.manifest, r).await.map(Some),
                 )
+            }
+            Scene::Album => {
+                self.stage.clear(None);
+                (vec![content::MUSIC_ALBUM.to_string()], Ok(None))
             }
             Scene::Evening => {
                 self.stage.clear(None);
@@ -523,6 +543,44 @@ impl Shell {
         }
     }
 
+    /// Касание взрослого замка. `true`: игра его не видит.
+    fn adult_takes(&mut self, raw: &RawInput, view: &Viewport) -> bool {
+        let visible = view.visible();
+        match *raw {
+            RawInput::Down { pointer, x, y } => {
+                let shown = self.parent.is_open() || self.calm();
+                shown && self.parent.down(pointer, view.to_canvas(x, y), visible)
+            }
+            RawInput::Up { pointer, x, y } => {
+                let now = self.game.life().settings.clone();
+                let at = view.to_canvas(x, y);
+                let (decision, taken) = self.parent.up(pointer, at, visible, &now);
+                if let Some(d) = decision {
+                    self.decide(d);
+                }
+                taken
+            }
+            RawInput::Cancel { pointer } => self.parent.cancel(pointer),
+            // Свёрнутая игра не должна вернуться к ребёнку с открытыми настройками.
+            RawInput::Paused => {
+                if let Some(d) = self.parent.dismiss() {
+                    self.decide(d);
+                }
+                false
+            }
+            RawInput::Resumed => false,
+        }
+    }
+
+    fn sample_tick(&mut self, seconds: f32) {
+        if self.sample_left > 0.0 {
+            self.sample_left -= seconds;
+            if self.sample_left <= 0.0 {
+                self.sounds.stop_voice();
+            }
+        }
+    }
+
     /// Готовит картинки тому, кто сегодня шалит. `true`, если такой есть.
     async fn load_prank(&mut self) -> bool {
         let who = self.game.life().day.prank;
@@ -594,6 +652,85 @@ impl Shell {
         }
     }
 
+    /// Сцену видно целиком: заставка доиграла, занавес открыт. Только тогда взрослый может
+    /// остановить игру.
+    fn calm(&self) -> bool {
+        let title = self.title.as_ref().is_none_or(Title::button_shown);
+        title && matches!(self.curtain, Curtain::Open)
+    }
+
+    /// Выполняет то, что решил взрослый.
+    fn decide(&mut self, d: Decision) {
+        self.journal.line(&format!("vzroslyy {d:?}"));
+        match d {
+            Decision::Pause => self.tell(Input::Pause),
+            Decision::Set(act) => {
+                self.tell(Input::Parent(act));
+                self.tune();
+                self.sample(act);
+            }
+            Decision::Resume(act) => {
+                self.sounds.stop_voice();
+                self.sample_left = 0.0;
+                self.tell_date();
+                self.tell(Input::Resume);
+                if let Some(act) = act {
+                    self.tell(Input::Parent(act));
+                }
+            }
+            Decision::Quit => self.quit = true,
+        }
+    }
+
+    /// Даёт услышать новую громкость. Музыка и так играет.
+    fn sample(&mut self, act: Parent) {
+        match act {
+            Parent::Volume(Channel::Effects, _) => self.sounds.play(content::BELL[0], 0.9),
+            Parent::Volume(Channel::Voice, _) => {
+                // Любая фраза голубя, которая уже в памяти.
+                let code = lines::all()
+                    .iter()
+                    .filter(|l| l.who == Speaker::Pigeon)
+                    .map(|l| l.code.as_str())
+                    .find(|c| self.sounds.has(c));
+                let seconds = code.and_then(|c| self.sounds.play_voice(c));
+                self.sample_left = seconds.unwrap_or(0.0);
+            }
+            _ => {}
+        }
+    }
+
+    /// Громкость, которую выбрал взрослый. На слух ступени должны быть ровными, поэтому
+    /// тихие растут медленнее.
+    fn tune(&mut self) {
+        let s = &self.game.life().settings;
+        let part = |c| (s.volume(c) as f32 / LOUDEST as f32).powf(1.6);
+        self.sounds.set_volumes(Volumes {
+            voice: part(Channel::Voice),
+            music: part(Channel::Music),
+            effects: part(Channel::Effects),
+        });
+    }
+
+    /// Строка внизу настроек.
+    fn about(&self) -> String {
+        let trouble = match () {
+            _ if self.save_failed => " Последнее сохранение не записалось.",
+            _ => match self.loaded {
+                LoadStatus::NoFile | LoadStatus::Newest => "",
+                LoadStatus::Spare => " Сохранение взято из запасного файла.",
+                LoadStatus::Damaged => " Прежнее сохранение испорчено, игра началась заново.",
+                LoadStatus::NewerVersion | LoadStatus::ReadError => {
+                    " Один из файлов сохранения не прочитан."
+                }
+            },
+        };
+        format!(
+            "Городок с почтой, версия {}. Голоса синтезированы.{trouble}",
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+
     /// Ход заставки. Время настоящее, не обрезанное: иначе движения отстанут от музыки.
     fn title_tick(&mut self, seconds: f64) {
         if let Some(t) = &mut self.title {
@@ -636,6 +773,7 @@ impl Shell {
                     t.draw(painter, &title::cast(&self.town), moon, pressed);
                 }
             }
+            (Scene::Album, _) => view::album(painter, &self.town, &moment),
             _ => {
                 view::square(painter, &self.town, &moment);
                 if let Some(r) = &self.ripple {
@@ -646,6 +784,12 @@ impl Shell {
                     }
                 }
             }
+        }
+        if self.parent.is_open() {
+            let now = &self.game.life().settings;
+            view::parent(painter, &self.town, &self.parent, now, &self.about());
+        } else if self.calm() {
+            view::gear(painter, &self.town, &self.parent);
         }
         let alpha = self.curtain.alpha();
         if alpha > 0.0 {
@@ -685,6 +829,7 @@ fn all_music() -> Vec<String> {
         content::MUSIC_SQUARE,
         content::MUSIC_CORNER,
         content::MUSIC_EVENING,
+        content::MUSIC_ALBUM,
         content::MUSIC_LULLABY,
         content::MUSIC_REWARD,
     ];
@@ -907,11 +1052,16 @@ async fn main() {
         told_shown: false,
         store,
         save_failed: false,
+        loaded,
+        parent: parent::Parent::new(dates::seed()),
+        sample_left: 0.0,
+        quit: false,
         journal,
         now: 0.0,
         taps: 0,
         rooms_opened: 0,
     };
+    shell.tune();
     shell.tell_date();
     shell.begin();
 
@@ -963,6 +1113,10 @@ async fn main() {
             if let (RawInput::Down { .. }, Some(t)) = (&raw, &mut shell.title) {
                 t.touched();
             }
+            // Значок шестерёнки и открытый замок забирают касание себе.
+            if shell.adult_takes(&raw, &view) {
+                continue;
+            }
             let step = clock.next_step();
             let at = match raw {
                 RawInput::Down { x, y, .. } | RawInput::Up { x, y, .. } => {
@@ -991,11 +1145,13 @@ async fn main() {
             .map(|(x, y)| view.to_canvas(x, y));
 
         let quitting = macroquad::input::is_quit_requested();
-        if quitting {
+        if quitting || shell.quit {
             // Как пауза: идущее движение считается законченным, состояние пишется.
             shell.tell(Input::Pause);
             shell.journal.line("vyhod");
             shell.journal.flush();
+            #[cfg(target_os = "android")]
+            kit::android::finish();
             break;
         }
 
@@ -1003,20 +1159,34 @@ async fn main() {
             // Время паузы в игру не идёт: отсчёт начинается заново.
             clock.resume();
         } else if !paused {
-            for _ in 0..clock.advance(frame_seconds) {
-                shell.step();
-            }
             // Длинный кадр загрузки не должен проглотить занавес целиком.
             let seconds = frame_seconds.min(0.05) as f32;
             shell.title_tick(frame_seconds);
-            shell.tell_shown();
-            shell.voice_tick(frame_seconds as f32);
+            let calm = shell.calm();
+            shell.parent.asleep = shell.game.life().day.phase == Phase::Night;
+            if let Some(d) = shell.parent.tick(seconds, calm) {
+                if d == Decision::Pause {
+                    let o = gestures.cancel();
+                    shell.gesture(o, (0.0, 0.0));
+                }
+                shell.decide(d);
+            }
+            // Под настройками игра стоит, только музыка играет дальше.
+            if shell.parent.is_open() {
+                shell.sample_tick(seconds);
+            } else {
+                for _ in 0..clock.advance(frame_seconds) {
+                    shell.step();
+                }
+                shell.tell_shown();
+                shell.voice_tick(frame_seconds as f32);
+                shell.curtain.tick(seconds);
+            }
             shell.sounds.tick(seconds);
             shell.band.take_if(|b| !b.tick(seconds, &shell.sounds));
-            shell.curtain.tick(seconds);
         }
 
-        if !paused {
+        if !paused && !shell.parent.is_open() {
             begin_line(&mut shell).await;
         }
 

@@ -20,6 +20,7 @@ impl Game {
                 self.then_show("golub-marka", Cue::Stamp(r.who));
             }
             if r.gift {
+                self.wrapped = Some(r.who);
                 self.then_show("golub-podarok", Cue::Gift(r.who));
             }
             told = true;
@@ -123,6 +124,9 @@ impl Game {
         } else if let Some((actor, sounds)) = toy {
             out.push(Command::React(actor));
             self.sound(sounds, out);
+        } else if id == town::ALBUM {
+            self.sound(content::ALBUM_OPENED, out);
+            self.open(Scene::Album, out);
         } else if id == town::POST {
             self.pokes = before;
             let words = (self.life.day.phase == Phase::Free).then_some("golub-pochta");

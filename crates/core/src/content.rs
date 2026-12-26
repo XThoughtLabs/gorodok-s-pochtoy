@@ -76,6 +76,7 @@ pub const MUSIC_TITLE: &str = "muz-zastavka";
 pub const MUSIC_SQUARE: &str = "muz-ploshchad";
 /// Играет, пока житель сидит в углу.
 pub const MUSIC_CORNER: &str = "muz-ugol";
+pub const MUSIC_ALBUM: &str = "muz-albom";
 pub const MUSIC_EVENING: &str = "muz-vecher";
 pub const MUSIC_LULLABY: &str = "muz-kolybelnaya";
 /// Письмо доставлено: играет, пока хозяин и голубь радуются.
@@ -144,6 +145,8 @@ pub const MECHANISM: Turn = &["mehanizm"];
 pub const FOUNTAIN_FIXED: Turn = &["fontan"];
 pub const CAROUSEL_FIXED: Turn = &["karusel-pochinena"];
 pub const CLOCK_FIXED: Turn = &["chasy"];
+pub const ALBUM_OPENED: Turn = &["albom-otkryt"];
+pub const ALBUM_CLOSED: Turn = &["albom-zakryt"];
 /// Окошки гаснут: ноты колыбельной по порядку.
 pub const WINDOWS: Turn = &[
     "okoshko-1",
@@ -200,6 +203,8 @@ pub fn effects() -> Vec<&'static str> {
         WINDOWS,
         MOON,
         CRICKET,
+        ALBUM_OPENED,
+        ALBUM_CLOSED,
     ];
     let mut all = vec![PIGEON_NOTE, YAWN];
     all.extend(turns.into_iter().flatten());
