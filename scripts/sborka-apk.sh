@@ -18,12 +18,19 @@ case "$keys/" in
 esac
 mkdir -p dist/android
 
+# Предел памяти и процессора: на компьютере сборки рядом работают другие проекты,
+# а все среды WSL делят одну память. Предел можно задать снаружи.
+pamyat="${SBORKA_PAMYAT:-6g}"
+yadra="${SBORKA_YADRA:-4}"
+
 # Сеть хоста: сборке не нужен сетевой мост Docker.
-docker build --network host -t gorodok-apk docker/
+docker build --network host --memory "$pamyat" --memory-swap "$pamyat" -t gorodok-apk docker/
 
 # Папки target и registry свои у образа, чтобы не мешать сборке для Windows и не
 # качать зависимости каждый раз.
 docker run --rm --network host \
+    --memory "$pamyat" --memory-swap "$pamyat" --cpus "$yadra" \
+    -e CARGO_BUILD_JOBS="$yadra" \
     -v "$PWD":/src \
     -v "$keys":/root/.android \
     -v gorodok-apk-target:/target \

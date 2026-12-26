@@ -34,6 +34,9 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --pr
 # Версия Rust задана образом: файл rust-toolchain.toml из исходников не заставит
 # rustup что-то докачивать при каждой сборке.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
+# Не больше четырёх заданий компилятора сразу: иначе на компьютере с многими ядрами
+# сборка упаковщика не уложится в предел памяти.
+ENV CARGO_BUILD_JOBS=4
 
 ENV ANDROID_HOME=/opt/android-sdk
 RUN mkdir -p ${ANDROID_HOME}/cmdline-tools && cd /tmp \
