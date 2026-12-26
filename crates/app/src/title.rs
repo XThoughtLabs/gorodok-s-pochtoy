@@ -65,6 +65,7 @@ impl Title {
         }
         self.song = true;
         sounds.start_music(content::MUSIC_TITLE);
+        self.show.song_started();
         Some(self.began.elapsed().as_secs_f64())
     }
 
@@ -75,7 +76,11 @@ impl Title {
 
     /// Вернулись после паузы.
     pub fn resumed(&mut self) {
-        self.cut_short = !self.song;
+        if self.song {
+            self.show.song_restarted();
+        } else {
+            self.cut_short = true;
+        }
     }
 
     pub fn button_shown(&self) -> bool {

@@ -174,6 +174,8 @@ pub struct Show {
     button: Option<f32>,
     loaded: bool,
     hurry: bool,
+    /// Сколько долей уже звучит песенка.
+    song: Option<f64>,
 }
 
 impl Show {
@@ -185,6 +187,7 @@ impl Show {
             button: None,
             loaded: false,
             hurry: false,
+            song: None,
         }
     }
 
@@ -196,6 +199,7 @@ impl Show {
             button: Some(BUTTON),
             loaded: true,
             hurry: false,
+            song: None,
         }
     }
 
@@ -204,11 +208,19 @@ impl Show {
     /// загружены, `loaded`: загружено всё, что нужно площади.
     pub fn tick(&mut self, seconds: f32, ready: [bool; HOMES], loaded: bool) {
         let mut step = seconds.max(0.0) as f64 * BEATS_PER_SECOND;
+        if let Some(song) = &mut self.song {
+            *song += step;
+        }
         if self.hurry {
-            // Спешка кончается ровно на готовом названии.
+            // Спешка кончается на готовом названии. Если песенка уже звучит, то на той же
+            // части доли, что и у неё: иначе танец пойдёт не в такт.
             let left = (FINALE - self.story()) as f64;
             self.hurry = step * HURRY < left;
-            step = if self.hurry { step * HURRY } else { left };
+            step = if self.hurry {
+                step * HURRY
+            } else {
+                left + self.song.map_or(0.0, f64::fract)
+            };
         }
         self.beat += step.max(0.0);
         self.loaded = loaded;
@@ -250,6 +262,18 @@ impl Show {
     /// Пора включать песенку: вступление сыграно или пропущено.
     pub fn song_due(&self) -> bool {
         !self.hurry && self.beat() >= FINALE
+    }
+
+    /// Песенка включена.
+    pub fn song_started(&mut self) {
+        self.song = Some(0.0);
+    }
+
+    /// После паузы песенка началась заново: движения переходят к ближайшей целой доле,
+    /// чтобы снова попадать в такт.
+    pub fn song_restarted(&mut self) {
+        self.song = Some(0.0);
+        self.beat = self.beat.ceil();
     }
 
     /// Кнопка «играть» выросла, её можно нажимать.
@@ -1180,6 +1204,45 @@ mod tests {
         show.tick(0.5, ALL, true);
         assert!(show.button_shown());
         assert!(show.story() < FINALE + 1.1, "дальше обычный ход");
+    }
+
+    /// Насколько танец расходится с песенкой, в долях.
+    fn out_of_step(show: &Show) -> f64 {
+        let apart = (show.story() as f64 - show.song.unwrap()).fract().abs();
+        apart.min(1.0 - apart)
+    }
+
+    #[test]
+    fn dance_keeps_step_with_a_song_that_began_before_the_skip() {
+        // Загрузка длилась 9,3 секунды: песенка звучит, а название ещё не готово.
+        let mut show = Show::new();
+        for i in 0..558 {
+            show.tick(FRAME, [i > 400; HOMES], false);
+            if show.song.is_none() && show.song_due() {
+                show.song_started();
+            }
+        }
+        show.tick(FRAME, ALL, true);
+        assert!(show.story() < FINALE && show.song.is_some());
+        assert!(out_of_step(&show) < 0.05);
+        assert!(show.skip());
+        while show.hurrying() {
+            show.tick(FRAME, ALL, true);
+        }
+        assert!(show.story() >= FINALE && show.story() < FINALE + 1.0);
+        assert!(out_of_step(&show) < 0.05, "{}", out_of_step(&show));
+    }
+
+    #[test]
+    fn dance_keeps_step_with_a_song_that_began_again_after_a_pause() {
+        let mut show = Show::finished();
+        show.song_started();
+        show.tick(1.0, ALL, true);
+        let before = show.story();
+        show.song_restarted();
+        assert!(show.story() >= before && show.story() < before + 1.0);
+        show.tick(0.7, ALL, true);
+        assert!(out_of_step(&show) < 1e-3);
     }
 
     #[test]
