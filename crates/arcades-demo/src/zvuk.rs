@@ -1,11 +1,17 @@
 //! Звук пробного запуска: звуки событий и музыка по этапам.
 
 use arcades_view::muzyka::Sloi;
-use macroquad::audio::{load_sound, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound};
+use macroquad::audio::{
+    load_sound_from_bytes, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound,
+};
+use macroquad::experimental::coroutines::{start_coroutine, Coroutine};
+use macroquad::prelude::{load_file, next_frame};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Музыка тише звуков событий, чтобы их было слышно.
 const GROMKOST_MUZYKI: f32 = 0.6;
+const CHASTI: [&str; 5] = ["vstuplenie", "osnova", "poluchaetsya", "pochti", "final"];
 
 /// Пять записей музыки одной аркады.
 #[derive(Clone)]
@@ -16,54 +22,63 @@ pub struct MuzykaArkady {
     final_: Sound,
 }
 
-/// Все загруженные звуки. Чего нет в папке, то молчит.
+/// Загруженные звуки. Чего нет или что испорчено, то молчит. Файлы читаются
+/// по одному за кадр, поэтому игра в это время не замирает.
 pub struct Zvuki {
-    po_kodu: HashMap<String, Sound>,
-    muzyka: HashMap<String, MuzykaArkady>,
+    papka: String,
+    sklad: Arc<Mutex<HashMap<String, Sound>>>,
 }
 
 impl Zvuki {
-    pub async fn zagruzit(papka: &str, arkady: &[&str]) -> Self {
-        let mut po_kodu = HashMap::new();
-        if let Ok(spisok) = std::fs::read_dir(format!("{papka}/zvuki")) {
-            for fayl in spisok.flatten() {
-                let put = fayl.path();
-                if put.extension().is_some_and(|e| e == "ogg") {
-                    if let (Some(kod), Some(put)) = (put.file_stem().and_then(|s| s.to_str()), put.to_str()) {
-                        if let Ok(zvuk) = load_sound(put).await {
-                            po_kodu.insert(kod.to_string(), zvuk);
+    pub fn novye(papka: String) -> Self {
+        Zvuki {
+            papka,
+            sklad: Arc::default(),
+        }
+    }
+
+    /// Начинает читать звуки событий.
+    pub fn zagruzit_zvuki(&self, kody: Vec<String>) -> Coroutine<()> {
+        self.zagruzit(kody.into_iter().map(|k| format!("zvuki/{k}")).collect())
+    }
+
+    /// Начинает читать музыку аркады; что уже прочитано, не читает снова.
+    pub fn zagruzit_muzyku(&self, arkada: &str) -> Coroutine<()> {
+        self.zagruzit(
+            CHASTI
+                .iter()
+                .map(|c| format!("muzyka/muz-{arkada}-{c}"))
+                .collect(),
+        )
+    }
+
+    fn zagruzit(&self, imena: Vec<String>) -> Coroutine<()> {
+        let (papka, sklad) = (self.papka.clone(), self.sklad.clone());
+        start_coroutine(async move {
+            for imya in imena {
+                if sklad.lock().is_ok_and(|s| s.contains_key(&imya)) {
+                    continue;
+                }
+                if let Ok(bayty) = load_file(&format!("{papka}/{imya}.ogg")).await {
+                    if let Some(zvuk) = razobrat(&bayty).await {
+                        if let Ok(mut s) = sklad.lock() {
+                            s.insert(imya, zvuk);
                         }
                     }
                 }
+                next_frame().await;
             }
-        }
-        let mut muzyka = HashMap::new();
-        for &arkada in arkady {
-            let mut chasti = Vec::new();
-            for chast in ["vstuplenie", "osnova", "poluchaetsya", "pochti", "final"] {
-                match load_sound(&format!("{papka}/muzyka/muz-{arkada}-{chast}.ogg")).await {
-                    Ok(z) => chasti.push(z),
-                    Err(_) => break,
-                }
-            }
-            if let Ok([vstuplenie, osnova, poluchaetsya, pochti, final_]) = <[Sound; 5]>::try_from(chasti) {
-                muzyka.insert(
-                    arkada.to_string(),
-                    MuzykaArkady {
-                        vstuplenie,
-                        petli: [osnova, poluchaetsya, pochti],
-                        final_,
-                    },
-                );
-            }
-        }
-        Zvuki { po_kodu, muzyka }
+        })
+    }
+
+    fn vzyat(&self, imya: &str) -> Option<Sound> {
+        self.sklad.lock().ok()?.get(imya).cloned()
     }
 
     pub fn sygrat(&self, kod: &str) {
-        if let Some(z) = self.po_kodu.get(kod) {
+        if let Some(z) = self.vzyat(&format!("zvuki/{kod}")) {
             play_sound(
-                z,
+                &z,
                 PlaySoundParams {
                     looped: false,
                     volume: 1.0,
@@ -72,9 +87,53 @@ impl Zvuki {
         }
     }
 
+    /// Музыка аркады, если прочитаны все пять частей.
     pub fn muzyka(&self, arkada: &str) -> Option<MuzykaArkady> {
-        self.muzyka.get(arkada).cloned()
+        let chast = |c: &str| self.vzyat(&format!("muzyka/muz-{arkada}-{c}"));
+        Some(MuzykaArkady {
+            vstuplenie: chast(CHASTI[0])?,
+            petli: [chast(CHASTI[1])?, chast(CHASTI[2])?, chast(CHASTI[3])?],
+            final_: chast(CHASTI[4])?,
+        })
     }
+}
+
+/// Похоже ли это на Ogg Vorbis с одним или двумя каналами. Остальное движок
+/// разбирать не умеет и вместо ошибки останавливает программу.
+fn nash_ogg(bayty: &[u8]) -> bool {
+    bayty.starts_with(b"OggS")
+        && bayty.get(28..35) == Some(b"\x01vorbis")
+        && matches!(bayty.get(39), Some(1 | 2))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn razobrat(bayty: &[u8]) -> Option<Sound> {
+    if nash_ogg(bayty) {
+        load_sound_from_bytes(bayty).await.ok()
+    } else {
+        None
+    }
+}
+
+/// Испорченный в середине файл движок тоже встречает остановкой программы.
+/// Ловим её: игра без одного звука лучше, чем закрывшаяся игра.
+#[cfg(not(target_arch = "wasm32"))]
+async fn razobrat(bayty: &[u8]) -> Option<Sound> {
+    use std::future::Future;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::task::{Context, Poll, Waker};
+    if !nash_ogg(bayty) {
+        return None;
+    }
+    // Вне браузера разбор идёт сразу, за один вызов, без ожидания.
+    let itog = catch_unwind(AssertUnwindSafe(|| {
+        let mut razbor = Box::pin(load_sound_from_bytes(bayty));
+        match razbor.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(z) => z.ok(),
+            Poll::Pending => None,
+        }
+    }));
+    itog.unwrap_or(None)
 }
 
 /// Ведёт музыку одной игры: вступление, три петли вместе, финал.
@@ -101,13 +160,7 @@ impl Muzykant {
 
     pub fn nachat(&mut self) {
         if let Some(m) = &self.muzyka {
-            play_sound(
-                &m.vstuplenie,
-                PlaySoundParams {
-                    looped: false,
-                    volume: GROMKOST_MUZYKI,
-                },
-            );
+            odin_raz(&m.vstuplenie);
         }
     }
 
@@ -146,13 +199,7 @@ impl Muzykant {
     pub fn final_(&mut self) {
         self.ostanovit();
         if let Some(m) = &self.muzyka {
-            play_sound(
-                &m.final_,
-                PlaySoundParams {
-                    looped: false,
-                    volume: GROMKOST_MUZYKI,
-                },
-            );
+            odin_raz(&m.final_);
         }
     }
 
@@ -165,5 +212,39 @@ impl Muzykant {
             }
         }
         self.konchena = true;
+    }
+}
+
+fn odin_raz(z: &Sound) {
+    play_sound(
+        z,
+        PlaySoundParams {
+            looped: false,
+            volume: GROMKOST_MUZYKI,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zagolovok(kodek: &[u8; 7], kanalov: u8) -> Vec<u8> {
+        let mut b = b"OggS".to_vec();
+        b.resize(28, 0);
+        b.extend_from_slice(kodek);
+        b.extend_from_slice(&[0, 0, 0, 0, kanalov, 0x44, 0xac, 0, 0]);
+        b
+    }
+
+    #[test]
+    fn chuzhie_fayly_ne_dohodyat_do_dvizhka() {
+        assert!(nash_ogg(&zagolovok(b"\x01vorbis", 1)));
+        assert!(nash_ogg(&zagolovok(b"\x01vorbis", 2)));
+        assert!(!nash_ogg(&zagolovok(b"\x01vorbis", 6)), "шесть каналов");
+        assert!(!nash_ogg(&zagolovok(b"OpusHea", 2)), "другой кодек");
+        assert!(!nash_ogg("просто текст".as_bytes()));
+        assert!(!nash_ogg(b""));
+        assert!(!nash_ogg(b"OggS"));
     }
 }

@@ -7,7 +7,7 @@ use arcades::progon::ProstoyRng;
 use arcades::shar::PoletNaShare;
 use arcades_view::holst::{Holst, Okno, Tsvet};
 use arcades_view::muzyka::Sloi;
-use arcades_view::vvod::{tsel_pod_tochkoy, Shagi, Tishina, Zashchita};
+use arcades_view::vvod::{tsel_pod_tochkoy, Paltsy, Shagi, Tishina, Zashchita};
 use arcades_view::zvuki::Tablitsa;
 use arcades_view::{obshchee, orehopad, resursy, shar};
 
@@ -15,6 +15,8 @@ use arcades_view::{obshchee, orehopad, resursy, shar};
 #[derive(Default)]
 struct Zapis {
     ramki: Vec<(f32, f32, f32, f32, f32)>,
+    /// Середины овалов и их цвет без прозрачности.
+    ovaly: Vec<(f32, f32, (u8, u8, u8))>,
 }
 
 impl Zapis {
@@ -38,6 +40,7 @@ impl Holst for Zapis {
     }
     fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, t: Tsvet) {
         self.dobavit(cx - rx, cy - ry, cx + rx, cy + ry, t);
+        self.ovaly.push((cx, cy, (t.r, t.g, t.b)));
     }
     fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, _tolshchina: f32, t: Tsvet) {
         self.dobavit(x1, y1, x2, y2, t);
@@ -99,10 +102,13 @@ fn tablitsy_zvukov_chitayutsya_i_nazyvayut_nastoyashchie_sobytiya() {
         }
     }
     let t = Tablitsa::iz_json(resursy::OREHOPAD_ZVUKI).unwrap();
-    assert_eq!(t.zvuk(&Event::new(o::EV_SCHET, 3)).as_deref(), Some("lesenka-3"));
-    assert_eq!(t.zvuk(&Event::new(o::EV_OREH, 0)), None);
     assert_eq!(
-        t.zvuk(&Event::new(EV_MUZYKA, 1)),
+        t.zvuk(&Event::new(o::EV_SCHET, 3), 0).as_deref(),
+        Some("lesenka-3")
+    );
+    assert_eq!(t.zvuk(&Event::new(o::EV_OREH, 0), 0), None);
+    assert_eq!(
+        t.zvuk(&Event::new(EV_MUZYKA, 1), 0),
         None,
         "музыку ведёт отдельный код"
     );
@@ -307,4 +313,146 @@ fn vvod_shagi_tishina_i_sloi() {
     m.kadr(1.0);
     assert_eq!(m.gromkost, [1.0, 0.0, 0.0]);
     assert!(!m.kadr(0.1));
+}
+
+#[test]
+fn varianty_zvukov_idut_po_ocheredi() {
+    let t =
+        Tablitsa::iz_json("{\"oreh-tyuk\": \"tyuk-{1-3}\", \"schet\": \"nota-{n}\", \"a\": \"b\"}").unwrap();
+    let e = Event::new("oreh-tyuk", 2);
+    let ryad: Vec<String> = (0..4).map(|raz| t.zvuk(&e, raz).unwrap()).collect();
+    assert_eq!(ryad, ["tyuk-1", "tyuk-2", "tyuk-3", "tyuk-1"]);
+    assert_eq!(
+        t.vse_kody(2),
+        ["b", "nota-1", "nota-2", "tyuk-1", "tyuk-2", "tyuk-3"]
+    );
+    // Каждый звук, который может прозвучать в игре, есть в списке загрузки.
+    for tekst in [resursy::OREHOPAD_ZVUKI, resursy::SHAR_ZVUKI] {
+        let t = Tablitsa::iz_json(tekst).unwrap();
+        let kody = t.vse_kody(10);
+        for sobytie in t.sobytiya() {
+            let sobytie: &'static str = Box::leak(sobytie.to_string().into_boxed_str());
+            for raz in 0..7 {
+                let kod = t.zvuk(&Event::new(sobytie, raz + 1), raz).unwrap();
+                assert!(kody.contains(&kod), "{kod} не попал в список загрузки");
+                assert!(!kod.contains('{'), "в таблице непонятная запись: {kod}");
+            }
+        }
+    }
+}
+
+/// Рисунок не спорит с правилами: пойманный орех лежит в корзинке, упущенный
+/// на полу в своей колонке, корзинка в эти мгновения стоит там, где по правилам.
+#[test]
+fn oreh_i_korzinka_narisovany_tam_gde_po_pravilam() {
+    use arcades::orehopad::Faza;
+    let tsveta: Vec<(u8, u8, u8)> = orehopad::OREHI.iter().map(|t| (t.r, t.g, t.b)).collect();
+    let tk = (orehopad::KORZINKA.r, orehopad::KORZINKA.g, orehopad::KORZINKA.b);
+    let (mut poymano, mut mimo) = (0, 0);
+    for zerno in 1..=60u32 {
+        let mut rng = ProstoyRng::new(zerno);
+        let mut sluchay = ProstoyRng::new(zerno + 1000);
+        let mut g = Orehopad::new();
+        g.start((zerno % 3 + 1) as u8, "", &mut rng);
+        let mut stsena = orehopad::Stsena::default();
+        while g.status() == Status::Running {
+            let bylo = g.view().clone();
+            // Частые переезды, в том числе перед самым прилётом и в паузе.
+            if sluchay.next_u32().is_multiple_of(12) {
+                g.act(Action::Select((sluchay.next_u32() % 3) as TargetId), &mut rng);
+            }
+            g.step(&mut rng);
+            let x_do = stsena.korzinka_x;
+            stsena.obnovit(g.view(), 1.0 / 60.0);
+            let v = g.view();
+            let doletel = matches!(bylo.faza, Faza::Padaet(_)) && !matches!(v.faza, Faza::Padaet(_));
+            if doletel {
+                assert_eq!(
+                    stsena.korzinka_x,
+                    orehopad::seredina_kolonki(v.korzinka),
+                    "зерно {zerno}"
+                );
+            } else {
+                // Вне мига прилёта корзинка едет плавно, без прыжков.
+                assert!(
+                    (stsena.korzinka_x - x_do).abs() <= 230.0,
+                    "зерно {zerno}: прыжок с {x_do} на {}",
+                    stsena.korzinka_x
+                );
+            }
+            let Some(i) = v
+                .posledniy
+                .filter(|_| matches!(v.faza, Faza::Pauza(_) | Faza::Konets))
+            else {
+                continue;
+            };
+            let mut z = Zapis::default();
+            stsena.narisovat(&mut z, v, 0.0);
+            let korzinka = z.ovaly.iter().find(|o| o.2 == tk).expect("корзинка нарисована").0;
+            assert_eq!(korzinka, stsena.korzinka_x);
+            // Последний орех ниже счёта: значки счёта наверху, у самого края.
+            let o = z
+                .ovaly
+                .iter()
+                .find(|o| o.1 > 300.0 && tsveta.contains(&o.2))
+                .expect("орех нарисован");
+            if i.poyman {
+                assert_eq!(o.0, korzinka, "зерно {zerno}: пойманный орех не в корзинке");
+                assert!(o.1 < orehopad::KORZINKA_Y);
+                poymano += 1;
+            } else {
+                assert_eq!(
+                    o.0,
+                    orehopad::seredina_kolonki(i.kolonka),
+                    "зерно {zerno}: упущенный орех не в своей колонке"
+                );
+                if doletel {
+                    assert_ne!(
+                        korzinka, o.0,
+                        "зерно {zerno}: упущенный орех нарисован над корзинкой"
+                    );
+                }
+                mimo += 1;
+            }
+        }
+    }
+    assert!(
+        poymano > 1000 && mimo > 1000,
+        "проверено слишком мало: {poymano} и {mimo}"
+    );
+}
+
+#[test]
+fn vtoroy_palets_ne_schitaetsya_a_palets_na_krayu_ne_meshaet() {
+    let mut p = Paltsy::default();
+    assert!(p.nachal(1, true), "первый палец в цели");
+    assert!(!p.nachal(2, true), "второй, пока первый лежит");
+    p.podnyal(2);
+    assert!(!p.nachal(3, true), "чужой подъём ничего не освобождает");
+    p.podnyal(1);
+    assert!(p.nachal(4, true));
+    p.podnyal(4);
+    // Большой палец держит планшет за край: мимо целей.
+    assert!(p.nachal(5, false));
+    assert!(p.nachal(6, true), "палец на краю не мешает играть");
+}
+
+/// Стрелка подсказки не заходит на кнопку «назад» и на ряд счёта.
+#[test]
+fn strelka_podskazki_ne_na_knopke_nazad() {
+    for cx in (340..=1580).step_by(40) {
+        for cy in (300..=800).step_by(20) {
+            for vremya in [0.0, 0.3, 0.6, 0.9, 1.2] {
+                let mut z = Zapis::default();
+                obshchee::podskazka(&mut z, &Shape::Circle { cx, cy, r: 100 }, vremya);
+                // Первая фигура это свечение вокруг цели, дальше стрелка.
+                for &(_, y0, _, y1, _) in &z.ramki[1..] {
+                    assert!(
+                        y0 > 200.0 && y1 < 1080.0,
+                        "цель {cx}, {cy}: стрелка от {y0} до {y1}"
+                    );
+                }
+            }
+        }
+    }
 }

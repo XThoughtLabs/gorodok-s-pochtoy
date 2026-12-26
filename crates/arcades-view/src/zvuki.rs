@@ -1,7 +1,8 @@
 //! Таблица «событие → звук» из `assets/arcades/<игра>/zvuki.json`.
 //!
 //! Файл это один объект JSON из пар «строка: строка». В коде звука `{n}`
-//! заменяется числом события: `"schet": "lesenka-{n}"`.
+//! заменяется числом события: `"schet": "lesenka-{n}"`. Запись `{1-3}`
+//! значит «три варианта по очереди»: `"oreh-tyuk": "oreh-v-korzinku-{1-3}"`.
 
 use arcades::dogovor::Event;
 
@@ -69,15 +70,44 @@ impl Tablitsa {
         Ok(Tablitsa { pary })
     }
 
-    /// Код звука для события; `None`, если событие беззвучное.
-    pub fn zvuk(&self, sobytie: &Event) -> Option<String> {
-        self.pary
-            .iter()
-            .find(|(k, _)| k == sobytie.code)
-            .map(|(_, v)| v.replace("{n}", &sobytie.n.to_string()))
+    /// Код звука для события; `None`, если событие беззвучное. `raz`: какой
+    /// по счёту раз звучит, с нуля; по нему берётся вариант.
+    pub fn zvuk(&self, sobytie: &Event, raz: u32) -> Option<String> {
+        let (_, kod) = self.pary.iter().find(|(k, _)| k == sobytie.code)?;
+        Some(match varianty(kod) {
+            Some((do_, ot, po, posle)) => format!("{do_}{}{posle}", ot + raz % (po - ot + 1)),
+            None => kod.replace("{n}", &sobytie.n.to_string()),
+        })
+    }
+
+    /// Все коды звуков, которые таблица может назвать: их и надо загрузить.
+    /// Число события берётся от 1 до `n_do`.
+    pub fn vse_kody(&self, n_do: u32) -> Vec<String> {
+        let mut kody = Vec::new();
+        for (_, kod) in &self.pary {
+            if let Some((do_, ot, po, posle)) = varianty(kod) {
+                kody.extend((ot..=po).map(|i| format!("{do_}{i}{posle}")));
+            } else if kod.contains("{n}") {
+                kody.extend((1..=n_do).map(|n| kod.replace("{n}", &n.to_string())));
+            } else {
+                kody.push(kod.clone());
+            }
+        }
+        kody.sort();
+        kody.dedup();
+        kody
     }
 
     pub fn sobytiya(&self) -> impl Iterator<Item = &str> {
         self.pary.iter().map(|(k, _)| k.as_str())
     }
+}
+
+/// Разбирает `начало{1-3}конец` на части.
+fn varianty(kod: &str) -> Option<(&str, u32, u32, &str)> {
+    let (do_, ostatok) = kod.split_once('{')?;
+    let (vnutri, posle) = ostatok.split_once('}')?;
+    let (ot, po) = vnutri.split_once('-')?;
+    let (ot, po) = (ot.parse::<u32>().ok()?, po.parse::<u32>().ok()?);
+    (ot <= po && po - ot < 100).then_some((do_, ot, po, posle))
 }

@@ -19,6 +19,32 @@ pub fn v_figure(f: &Shape, x: f32, y: f32) -> bool {
     }
 }
 
+/// Чьё касание главное. Пока палец, попавший в цель, лежит на экране, другие
+/// пальцы не считаются. Палец мимо целей никому не мешает: ребёнок может
+/// держать планшет за край.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Paltsy {
+    vladelets: Option<u64>,
+}
+
+impl Paltsy {
+    /// Палец коснулся экрана. Возвращает `true`, если касание считается.
+    pub fn nachal(&mut self, palets: u64, popal_v_tsel: bool) -> bool {
+        if self.vladelets.is_some_and(|v| v != palets) {
+            return false;
+        }
+        self.vladelets = popal_v_tsel.then_some(palets);
+        true
+    }
+
+    /// Палец поднят или касание отменено системой.
+    pub fn podnyal(&mut self, palets: u64) {
+        if self.vladelets == Some(palets) {
+            self.vladelets = None;
+        }
+    }
+}
+
 /// Защита от дребезга: после принятого касания следующие 80 мс не считаются.
 #[derive(Clone, Copy, Debug)]
 pub struct Zashchita {

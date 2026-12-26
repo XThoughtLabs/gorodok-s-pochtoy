@@ -1,8 +1,7 @@
 {
-  "korzinka-edet": "pryzhok-pruzhinka",
+  "korzinka-edet": "korzinka-edet",
   "oreh-legkiy": "podskazka",
-  "oreh-tyuk": "marka-chpok",
-  "oreh-pum": "vzdoh",
-  "schet": "lesenka-{n}",
-  "arkada-konets": "podarok"
+  "oreh-tyuk": "oreh-v-korzinku-{1-3}",
+  "oreh-pum": "oreh-v-travu-{1-2}",
+  "schet": "lesenka-{n}"
 }

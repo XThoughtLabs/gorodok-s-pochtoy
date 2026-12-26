@@ -30,19 +30,45 @@ pub fn podskazka(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
             h.pryamougolnik(x, y + vys - t, w, t, svet);
             h.pryamougolnik(x, y, t, vys, svet);
             h.pryamougolnik(x + w - t, y, t, vys, svet);
-            strelka_vniz(h, x + w / 2.0, y + 60.0 + 30.0 * d);
+            strelka(h, x + w / 2.0, y + 60.0 + 30.0 * d, false);
         }
         Shape::Circle { cx, cy, r } => {
             let (cx, cy, r) = (cx as f32, cy as f32, r as f32);
             h.krug(cx, cy, r + 30.0 + 25.0 * d, svet);
-            strelka_vniz(h, cx, (cy - r - 150.0 + 30.0 * d).max(40.0));
+            // Наверху кнопка «назад» и счёт, поэтому у высокой цели стрелка снизу.
+            if cy < 540.0 {
+                strelka(h, cx, cy + r + 150.0 - 30.0 * d, true);
+            } else {
+                strelka(h, cx, cy - r - 150.0 + 30.0 * d, false);
+            }
         }
     }
 }
 
-fn strelka_vniz(h: &mut dyn Holst, x: f32, y: f32) {
-    h.pryamougolnik(x - 22.0, y - 40.0, 44.0, 60.0, BELYY);
-    h.treugolnik((x - 60.0, y + 20.0), (x + 60.0, y + 20.0), (x, y + 90.0), BELYY);
+/// Стрелка вниз или вверх. `y`: середина. Тёмная обводка, чтобы была видна и
+/// на облаке, и на светлой стене.
+fn strelka(h: &mut dyn Holst, x: f32, y: f32, vverh: bool) {
+    let z = if vverh { -1.0 } else { 1.0 };
+    let mut sloy = |kray: f32, tsvet: Tsvet| {
+        let (y0, y1) = (y - z * (55.0 + kray), y + z * 5.0);
+        h.pryamougolnik(
+            x - 22.0 - kray,
+            y0.min(y1),
+            44.0 + 2.0 * kray,
+            (y1 - y0).abs(),
+            tsvet,
+        );
+        let (osnovanie, konchik) = (y + z * (5.0 - kray), y + z * (65.0 + kray * 1.5));
+        let shirina = 60.0 + 2.2 * kray;
+        h.treugolnik(
+            (x - shirina, osnovanie),
+            (x + shirina, osnovanie),
+            (x, konchik),
+            tsvet,
+        );
+    };
+    sloy(9.0, TYOMNYY);
+    sloy(0.0, ZOLOTOY);
 }
 
 /// Где стоит значок счёта номер `i` из `vsego`: в ряд по верху, по середине.

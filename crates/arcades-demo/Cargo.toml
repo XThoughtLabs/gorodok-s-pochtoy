@@ -10,3 +10,8 @@ publish = false
 arcades = { path = "../arcades" }
 arcades-view = { path = "../arcades-view" }
 macroquad = { version = "=0.4.16", features = ["audio"] }
+
+# Не ставить `panic = "abort"`: без звуковой карты поток звука движка
+# останавливается паникой, и с этой настройкой закрылась бы вся игра.
+[profile.release]
+opt-level = 2

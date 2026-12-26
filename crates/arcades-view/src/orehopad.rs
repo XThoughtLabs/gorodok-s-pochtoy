@@ -7,9 +7,9 @@ use arcades::orehopad::{Faza, Vid, KOLONKA_SHAG, KOLONKA_W, KOLONKA_X0, KOLONKA_
 const STENA: Tsvet = Tsvet::rgb(244, 222, 184);
 const POLKA: Tsvet = Tsvet::rgb(214, 180, 130);
 const POL: Tsvet = Tsvet::rgb(170, 125, 85);
-const KORZINKA: Tsvet = Tsvet::rgb(150, 95, 50);
+pub const KORZINKA: Tsvet = Tsvet::rgb(150, 95, 50);
 const KORZINKA_SVET: Tsvet = Tsvet::rgb(196, 140, 80);
-const OREHI: [Tsvet; 4] = [
+pub const OREHI: [Tsvet; 4] = [
     Tsvet::rgb(160, 100, 50),
     Tsvet::rgb(190, 130, 60),
     Tsvet::rgb(130, 80, 45),
@@ -22,37 +22,64 @@ pub const VERH_Y: f32 = 300.0;
 pub const KORZINKA_Y: f32 = 900.0;
 const POL_Y: f32 = 1000.0;
 const OREH_R: f32 = 60.0;
+/// Где середина ореха в миг прилёта к корзинке и где она на полу.
+const PRILYOT_Y: f32 = KORZINKA_Y - OREH_R;
+const NA_POLU_Y: f32 = POL_Y - 40.0;
 
 pub fn seredina_kolonki(k: u8) -> f32 {
     (KOLONKA_X0 + KOLONKA_SHAG * i32::from(k) + KOLONKA_W / 2) as f32
 }
 
+/// За сколько секунд корзинка переезжает в другую колонку.
+pub const PEREEZD: f32 = 0.15;
+
 /// То, что сцена помнит сама для плавности. На игру не влияет.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stsena {
-    /// Где корзинка нарисована сейчас: она едет к своей колонке.
+    /// Где корзинка нарисована сейчас.
     pub korzinka_x: f32,
+    otkuda_x: f32,
+    kuda: u8,
+    /// Сколько секунд идёт переезд.
+    proshlo: f32,
+    /// В прошлом кадре орех ещё падал.
+    padal: bool,
 }
 
 impl Default for Stsena {
     fn default() -> Self {
         Stsena {
             korzinka_x: seredina_kolonki(1),
+            otkuda_x: seredina_kolonki(1),
+            kuda: 1,
+            proshlo: PEREEZD,
+            padal: false,
         }
     }
 }
 
 impl Stsena {
-    /// Корзинка доезжает до колонки за пятую долю секунды. Орех ловится по
-    /// правилам сразу, поэтому на последних шагах падения корзинка рисуется уже
-    /// под орехом (см. `narisovat`).
+    /// Корзинка едет к своей колонке за `PEREEZD` секунд. По правилам она
+    /// переезжает сразу, поэтому в миг, когда орех долетел, рисунок догоняет
+    /// правила: пойманный орех всегда в корзинке, мимо неё всегда мимо.
     pub fn obnovit(&mut self, v: &Vid, dt: f32) {
-        let tsel = seredina_kolonki(v.korzinka);
-        let dolya = (dt.max(0.0) / 0.20).min(1.0);
-        self.korzinka_x += (tsel - self.korzinka_x) * (1.0 - (1.0 - dolya).powi(2)).min(1.0);
-        if (tsel - self.korzinka_x).abs() < 1.0 {
-            self.korzinka_x = tsel;
+        let padaet = matches!(v.faza, Faza::Padaet(_));
+        let doletel = self.padal && !padaet;
+        self.padal = padaet;
+        if v.korzinka != self.kuda {
+            self.otkuda_x = self.korzinka_x;
+            self.kuda = v.korzinka;
+            self.proshlo = 0.0;
         }
+        self.proshlo = if doletel {
+            PEREEZD
+        } else {
+            (self.proshlo + dt.max(0.0)).min(PEREEZD)
+        };
+        // Быстро трогается, мягко тормозит.
+        let ostalos = 1.0 - self.proshlo / PEREEZD;
+        let kuda_x = seredina_kolonki(self.kuda);
+        self.korzinka_x = kuda_x + (self.otkuda_x - kuda_x) * ostalos * ostalos;
     }
 
     pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
@@ -81,7 +108,7 @@ impl Stsena {
                 h.krug(x, y, 40.0, POLKA);
             }
         }
-        let mut korzinka_x = self.korzinka_x;
+        let korzinka_x = self.korzinka_x;
         let mut v_korzinke = None;
         match v.faza {
             Faza::Padaet(o) => {
@@ -91,29 +118,20 @@ impl Stsena {
                 } else {
                     seredina_kolonki(o.kolonka)
                 };
-                let y = VERH_Y + (KORZINKA_Y - OREH_R - VERH_Y) * dolya;
+                let y = VERH_Y + (PRILYOT_Y - VERH_Y) * dolya;
                 oreh(h, x, y, OREH_R, o.vid, o.legkiy, 1.0);
             }
             Faza::Pauza(ostalos) => {
                 if let Some(i) = v.posledniy {
-                    let dolya = ostalos as f32 / v.pauza_vsego.max(1) as f32;
                     if i.poyman {
-                        // Орех лежит в корзинке, корзинка стоит под ним.
-                        if v.korzinka == i.kolonka {
-                            korzinka_x = seredina_kolonki(i.kolonka);
-                        }
+                        // Орех лежит в корзинке и ездит вместе с ней.
                         v_korzinke = Some(i.vid);
                     } else {
-                        // Орех на полу, тихо тает.
-                        oreh(
-                            h,
-                            seredina_kolonki(i.kolonka),
-                            POL_Y - 40.0,
-                            OREH_R,
-                            i.vid,
-                            false,
-                            dolya,
-                        );
+                        // Орех долетает до пола и тихо тает.
+                        let dolya = ostalos as f32 / v.pauza_vsego.max(1) as f32;
+                        let upal = (v.pauza_vsego.saturating_sub(ostalos) as f32 / 8.0).min(1.0);
+                        let y = PRILYOT_Y + (NA_POLU_Y - PRILYOT_Y) * upal;
+                        oreh(h, seredina_kolonki(i.kolonka), y, OREH_R, i.vid, false, dolya);
                     }
                 }
             }

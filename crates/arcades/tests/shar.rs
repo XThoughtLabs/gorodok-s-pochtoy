@@ -539,6 +539,7 @@ fn muzyka_po_etapam() {
         let (mut uroven, mut podryad, mut ostalos) = (0u32, 0u32, g.view().tsel);
         let mut legkiy = false;
         for (i, s) in sost.iter().enumerate() {
+            let do_shaga = uroven;
             let mut smena = None;
             for (_, e) in sobytiya.iter().filter(|(sh, _)| *sh == i as u32) {
                 match e.code {
@@ -564,22 +565,25 @@ fn muzyka_po_etapam() {
                 }
             }
             assert_eq!(s.view().muzyka.uroven, uroven, "зерно {zerno}, шаг {i}");
-            if let Some(n) = smena {
-                assert_eq!(n, uroven, "зерно {zerno}, шаг {i}: событие расходится с уровнем");
-            }
+            // Событие приходит на каждую смену уровня и только на неё.
+            let zhdyom = (uroven != do_shaga).then_some(uroven);
+            assert_eq!(smena, zhdyom, "зерно {zerno}, шаг {i}: событие музыки");
         }
         assert_eq!(
             uroven, POCHTI,
             "зерно {zerno}: к концу звучит слой «почти готово»"
         );
     }
-    // Событие приходит только при смене уровня.
-    let g = nachataya(2, 3, "").0;
-    let (_, sobytiya, _) = sledy(&g, 3, &[], &[1], g.predel_shagov());
-    let urovni: Vec<u32> = sobytiya
-        .iter()
-        .filter(|(_, e)| e.code == EV_MUZYKA)
-        .map(|(_, e)| e.n)
-        .collect();
-    assert!(urovni.windows(2).all(|w| w[0] != w[1]));
+}
+
+/// Уровень музыки в самом начале: одна искорка это сразу «почти готово».
+#[test]
+fn muzyka_v_nachale() {
+    for (tsel, uroven) in [(1u32, POCHTI), (2, OSNOVA), (4, OSNOVA)] {
+        let mut g = PoletNaShare::new();
+        let s = g.start(1, &format!("iskorok_1 = {tsel}"), &mut ProstoyRng::new(1));
+        let muzyka: Vec<u32> = s.iter().filter(|e| e.code == EV_MUZYKA).map(|e| e.n).collect();
+        assert_eq!(muzyka, vec![uroven], "искорок {tsel}");
+        assert_eq!(g.view().muzyka.uroven, uroven);
+    }
 }
