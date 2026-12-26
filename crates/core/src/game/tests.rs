@@ -3,6 +3,7 @@
 use super::*;
 use crate::arcade;
 use crate::day::{self, Day, Keep};
+use crate::tasks;
 use contract::{rng::Xorshift32, Rng};
 
 /// Оболочка для проверок: выполняет команды сразу и помнит, что просили.
@@ -18,6 +19,21 @@ struct Shell {
     /// Реплики длятся, пока проверка не скажет [`Shell::hush`]. Иначе записей нет.
     talking: bool,
     speaking: Option<Op>,
+    /// Реплики длятся столько, сколько их записи; здесь остаток в шагах.
+    recorded: bool,
+    left: u32,
+}
+
+/// Сколько шагов длится запись: последнее число отсчётов в файле ogg.
+fn length(code: &str) -> u32 {
+    let path = format!(
+        "{}/../../assets/rech/{code}.ogg",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let page = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+    let samples = u64::from_le_bytes(bytes[page + 6..page + 14].try_into().unwrap());
+    (samples * STEPS_PER_SECOND as u64 / 44_100) as u32 + 10
 }
 
 /// Снимок дня, в котором письма кончились: на площади ничего не ждёт.
@@ -58,6 +74,8 @@ impl Shell {
             manual: false,
             talking: false,
             speaking: None,
+            recorded: false,
+            left: 0,
         };
         let first = s.game.begin();
         s.run(first);
@@ -96,8 +114,11 @@ impl Shell {
                         self.send(Input::Shown);
                     }
                 }
-                Command::Say { op, .. } => {
+                Command::Say { op, lines, .. } => {
                     if self.talking {
+                        if self.recorded {
+                            self.left = lines.iter().map(|l| length(&l.code)).sum();
+                        }
                         self.speaking = Some(op);
                     } else {
                         self.send(Input::Finished(op, OpResult::Silent));
@@ -156,7 +177,8 @@ impl Shell {
         let mut round = 0;
         for _ in 0..4000 {
             let task = self.task();
-            if self.game.done().is_some() {
+            if task.status() != contract::Status::Running {
+                assert!(self.game.done().is_some());
                 return;
             }
             if task.round() != round {
@@ -332,6 +354,12 @@ impl Shell {
     fn steps(&mut self, n: u32) {
         for _ in 0..n {
             self.send(Input::Step);
+            if self.recorded && self.speaking.is_some() {
+                self.left = self.left.saturating_sub(1);
+                if self.left == 0 {
+                    self.hush();
+                }
+            }
         }
     }
 
@@ -1354,10 +1382,11 @@ fn hand_offers_the_arcade_once_and_then_shows_the_door() {
     assert_eq!(s.game.hint(), None);
     s.steps(HINT);
     assert_eq!(s.game.hint(), Some(town::TICKET));
-    assert_eq!(s.lines(), ["belka-poigraem"]);
+    let none: [&str; 0] = [];
+    assert_eq!(s.lines(), none, "хозяин зовёт один раз, дальше только рука");
     s.steps(2 * HINT);
     assert_eq!(s.game.hint(), Some(town::DOOR));
-    assert_eq!(s.lines().len(), 1);
+    assert_eq!(s.lines(), none);
     s.tap(town::DOOR);
     assert_eq!(s.game.scene(), Scene::Square);
     // У Дракончика картинка и есть задание: рука всё время показывает на неё.
@@ -1466,4 +1495,127 @@ fn arcade_stands_still_while_the_game_is_paused() {
     s.send(Input::Resume);
     assert_eq!(s.game.arcade().unwrap().seconds(), before);
     assert_eq!(s.game.scene(), Scene::Arcade(Resident::Yozh));
+}
+
+/// Дом с заданием, где каждая реплика длится столько, сколько её запись.
+fn recorded_visit(r: Resident) -> Shell {
+    let mut s = Shell::on_square();
+    s.game.life.day.phase = Phase::Choosing;
+    s.game.life.day.letters = vec![r];
+    s.tap(town::letter_target(r));
+    s.visit(r);
+    s.talking = true;
+    s.recorded = true;
+    s
+}
+
+/// Доводит задание до последнего предмета: дальше пауза, после неё хозяин благодарит.
+fn until_the_last_item(s: &mut Shell) {
+    for _ in 0..400 {
+        if s.game.done().is_some() {
+            return;
+        }
+        if let Some(id) = s.task().hint() {
+            s.tap(id);
+        }
+        s.steps(STEPS_PER_SECOND);
+    }
+    panic!("задание не кончается");
+}
+
+const WITH_TASKS: [Resident; 4] = [
+    Resident::Enot,
+    Resident::Belka,
+    Resident::Yozh,
+    Resident::Kot,
+];
+
+#[test]
+fn nobody_is_cut_short_after_the_last_item() {
+    for r in WITH_TASKS {
+        let mut s = recorded_visit(r);
+        until_the_last_item(&mut s);
+        s.log.clear();
+        s.steps(40 * STEPS_PER_SECOND);
+        assert!(s.game.ticket(), "{r:?}");
+        let cut = s.log.iter().any(|c| matches!(c, Command::Cancel(_)));
+        assert!(!cut, "{r:?}: {:?}", s.lines());
+        let calls = s.lines().iter().filter(|l| l.contains("poigraem")).count();
+        assert_eq!(calls, 1, "{r:?} зовёт играть один раз");
+    }
+}
+
+#[test]
+fn door_right_after_the_last_item_keeps_the_reward() {
+    for r in WITH_TASKS {
+        for presses in [1, 2] {
+            let mut s = recorded_visit(r);
+            until_the_last_item(&mut s);
+            let kept = s.saved.last().unwrap().clone();
+            assert_eq!(kept.life.keep.stamps[r.index()], 1, "{r:?}: запись отстала");
+            s.log.clear();
+            for _ in 0..presses {
+                s.tap(town::DOOR);
+                s.steps(5);
+            }
+            s.steps(12 * STEPS_PER_SECOND);
+            assert_eq!(s.game.scene(), Scene::Square, "{r:?}");
+            assert_eq!(s.game.life().keep.stamps[r.index()], 1);
+            assert_eq!(s.game.life().day.games, 1);
+            let lines = s.lines();
+            let invited = lines.iter().any(|l| l.contains("poigraem"));
+            assert!(!invited, "{r:?}: {lines:?}");
+            let stamps = |c: &&Command| matches!(c, Command::React(Actor::Stamp(_)));
+            assert_eq!(s.log.iter().filter(stamps).count(), 1, "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn pause_on_the_way_does_not_open_a_wrong_house() {
+    let mut s = Shell::on_square();
+    s.game.life.day.phase = Phase::Choosing;
+    s.game.life.day.letters = vec![Resident::Kot];
+    s.tap(town::letter_target(Resident::Kot));
+    s.house(Resident::Belka);
+    s.send(Input::Pause);
+    s.send(Input::Resume);
+    assert_eq!(s.game.scene(), Scene::Square);
+    assert_eq!(*s.lines().last().unwrap(), "belka-ne-mne");
+    assert_eq!(s.game.life().day.phase, Phase::Road(Resident::Kot));
+
+    // Конверт выбрали, пока голубь говорил «Приехали!» у другого дома.
+    let mut s = Shell::talking_square();
+    s.game.life.day.phase = Phase::Choosing;
+    s.game.life.day.letters = vec![Resident::Kot];
+    s.house(Resident::Belka);
+    s.arrive();
+    s.tap(town::letter_target(Resident::Kot));
+    while s.speaking.is_some() {
+        s.hush();
+    }
+    assert_eq!(s.game.scene(), Scene::Square);
+}
+
+#[test]
+fn impatient_taps_do_not_restart_the_advice() {
+    let mut s = recorded_visit(Resident::Belka);
+    s.steps(20 * STEPS_PER_SECOND);
+    s.log.clear();
+    for _ in 0..3 {
+        s.tap(tasks::place(0));
+        s.steps(STEPS_PER_SECOND / 2);
+    }
+    assert_eq!(s.lines(), ["golub-orehi-1"]);
+}
+
+#[test]
+fn fed_guest_is_the_one_who_is_glad() {
+    let mut s = recorded_visit(Resident::Kot);
+    let last = s.task().targets().iter().map(|t| t.id).max().unwrap();
+    s.tap(tasks::pie::PIE);
+    s.log.clear();
+    s.tap(last);
+    let glad = Command::React(Actor::Thing(last));
+    assert!(s.log.contains(&glad), "{:?}", s.log);
 }

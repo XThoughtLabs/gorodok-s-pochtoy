@@ -29,6 +29,7 @@ use gorodok_core::content;
 use gorodok_core::day::Phase;
 use gorodok_core::game::{Command, Game, Input, Op, OpResult, Scene};
 use gorodok_core::lines;
+use gorodok_core::tasks;
 use gorodok_core::town::{self, Point};
 use journal::Journal;
 use kit::assets::{self, Manifest};
@@ -140,6 +141,7 @@ async fn begin_line(shell: &mut Shell) {
     let Some(line) = shell.voice.due() else {
         return;
     };
+    let before = Instant::now();
     if shell.manifest.sounds.contains_key(&line.code) {
         add_sound(
             &mut shell.sounds,
@@ -156,7 +158,7 @@ async fn begin_line(shell: &mut Shell) {
         ", zapisi net"
     };
     shell.journal.line(&format!("replika {}{mark}", line.code));
-    shell.voice.begin(recorded);
+    shell.voice.begin(recorded, before.elapsed().as_secs_f32());
 }
 
 /// Добавляет звук из файлов игры. Без звука игра идёт дальше.
@@ -510,7 +512,8 @@ impl Shell {
         const PULLED: f32 = 18.0;
         let (id, at) = (self.pressed?, self.finger?);
         let far = (at.0 - self.pressed_at.0).hypot(at.1 - self.pressed_at.1);
-        (far > PULLED).then_some((id, at))
+        // Гость, куст или кнопка за пальцем не идут.
+        (far > PULLED && tasks::is_item(id)).then_some((id, at))
     }
 
     /// Говорит ядру дату, если она сменилась.

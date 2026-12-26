@@ -71,14 +71,16 @@ impl Voice {
         }
     }
 
-    /// Начинает реплику, которая ждала. `recorded`: длина записи, если она есть.
-    pub fn begin(&mut self, recorded: Option<f32>) {
+    /// Начинает реплику, которая ждала. `recorded`: длина записи, если она есть. `loading`:
+    /// сколько её загружали; это время войдёт в следующий [`Voice::tick`], а запись ещё не
+    /// звучала.
+    pub fn begin(&mut self, recorded: Option<f32>, loading: f32) {
         let Some(t) = &mut self.talk else { return };
         let Some(line) = t.lines.get(t.at) else {
             return;
         };
         let seconds = match recorded {
-            Some(s) => s + BUFFER,
+            Some(s) => s + BUFFER + loading,
             None if line.role == Role::Mandatory => {
                 SILENT_START + SILENT_LETTER * line.text.chars().count() as f32
             }
@@ -157,7 +159,7 @@ mod tests {
         for step in 0..6000 {
             if let Some(l) = v.due() {
                 order.push(l.code.as_str());
-                v.begin(recorded);
+                v.begin(recorded, 0.0);
             }
             if let Some((op, result)) = v.tick(1.0 / 60.0) {
                 assert_eq!(op, OP);
@@ -172,6 +174,14 @@ mod tests {
         let (result, seconds, order) = run(&mut voice(&["golub-snova"]), Some(2.0));
         assert_eq!((result, order), (OpResult::Done, vec!["golub-snova"]));
         assert!((seconds - 2.15).abs() < 0.05, "{seconds}");
+    }
+
+    #[test]
+    fn slow_loading_does_not_cut_the_end_of_the_line() {
+        let mut v = voice(&["golub-snova"]);
+        v.begin(Some(2.0), 0.6);
+        assert_eq!(v.tick(0.6 + 1.99), None);
+        assert_eq!(v.tick(0.2), Some((OP, OpResult::Done)));
     }
 
     #[test]
@@ -191,7 +201,7 @@ mod tests {
     fn mouth_moves_only_while_the_line_sounds() {
         let mut v = voice(&["golub-snova"]);
         assert!(v.speaking().is_none(), "запись ещё не загружена");
-        v.begin(Some(1.0));
+        v.begin(Some(1.0), 0.0);
         v.tick(0.5);
         let (line, age) = v.speaking().unwrap();
         assert_eq!((line.who, age), (Speaker::Pigeon, 0.5));

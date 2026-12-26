@@ -123,6 +123,8 @@ impl Game {
         if !self.life.choose(r) {
             return;
         }
+        // Дом, у которого стоит тележка, теперь откроется, только если письмо туда.
+        self.entering.take_if(|h| *h != r);
         out.push(Command::React(Actor::Letter(r)));
         self.sound(content::LETTER_TAKEN, out);
         self.say(&format!("golub-komu-{}", r.code()), None, out);
@@ -137,7 +139,7 @@ impl Game {
             self.poke(who, content::YAWN, Some("lenivets-dnyom"), out);
         } else if self.entering == Some(r) {
             // Второе нажатие: ждать, пока голубь договорит, не нужно.
-            self.open(Scene::House(r), out);
+            self.enter_house(r, out);
         } else {
             out.push(Command::React(Actor::Resident(r)));
             out.push(Command::Sound(r.note()));
@@ -151,18 +153,31 @@ impl Game {
             self.save(out);
             return;
         };
-        match self.life.day.phase {
-            Phase::Road(to) if to != r => {
-                // Письмо другому: хозяин не открывает, а подсказывает.
-                out.push(Command::React(Actor::Resident(r)));
-                self.sound(content::NOT_NOW, out);
-                self.say(&format!("{}-ne-mne", r.code()), None, out);
-                self.save(out);
-            }
-            _ => {
-                self.entering = Some(r);
-                self.say("golub-priehali", None, out);
-            }
+        if self.turns_away(r, out) {
+            self.save(out);
+        } else {
+            self.entering = Some(r);
+            self.say("golub-priehali", None, out);
+        }
+    }
+
+    /// Письмо другому: хозяин не открывает, а подсказывает.
+    fn turns_away(&mut self, r: Resident, out: &mut Vec<Command>) -> bool {
+        let away = matches!(self.life.day.phase, Phase::Road(to) if to != r);
+        if away {
+            out.push(Command::React(Actor::Resident(r)));
+            self.sound(content::NOT_NOW, out);
+            self.say(&format!("{}-ne-mne", r.code()), None, out);
+        }
+        away
+    }
+
+    /// Тележка у дома: дверь открывается, если письмо в ней не другому. Проверка нужна и
+    /// здесь: дорогу могла оборвать пауза, тогда [`Game::arrived`] не вызывался.
+    pub(super) fn enter_house(&mut self, r: Resident, out: &mut Vec<Command>) {
+        self.entering = None;
+        if !self.turns_away(r, out) {
+            self.open(Scene::House(r), out);
         }
     }
 }

@@ -471,7 +471,7 @@ impl Game {
         }
         if self.speech.quiet() {
             if let Some(r) = self.entering.take() {
-                self.open(Scene::House(r), out);
+                self.enter_house(r, out);
             } else if self.leaving {
                 self.open(Scene::Square, out);
             }
@@ -586,6 +586,13 @@ impl Game {
     fn say(&mut self, code: &str, instead: Option<&'static str>, out: &mut Vec<Command>) {
         let talk = self.talk(code, instead);
         out.extend(self.speech.say(talk).map(Command::Cancel));
+    }
+
+    /// Фраза в ответ на частое нажатие: пока она звучит, заново не начинается.
+    fn say_once(&mut self, code: &str, out: &mut Vec<Command>) {
+        if !self.speech.saying(code) {
+            self.say(code, None, out);
+        }
     }
 
     /// Фраза вслед за уже сказанной.

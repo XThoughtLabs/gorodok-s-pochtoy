@@ -39,6 +39,11 @@ pub fn item(i: usize) -> TargetId {
     TargetId(FIRST_ITEM + i as u32)
 }
 
+/// Можно ли это взять и потянуть.
+pub fn is_item(id: TargetId) -> bool {
+    (FIRST_ITEM..FIRST_PLACE).contains(&id.0)
+}
+
 /// Цель «место»: туда кладут.
 pub fn place(i: usize) -> TargetId {
     TargetId(FIRST_PLACE + i as u32)
@@ -236,6 +241,11 @@ impl Task {
 
     pub fn hint(&self) -> Option<TargetId> {
         each!(self, t => t.hint())
+    }
+
+    /// Сколько раз после промахов пришлось подсказывать.
+    pub fn hints_after_misses(&self) -> u32 {
+        each!(self, t => t.rounds.hints)
     }
 
     pub fn status(&self) -> Status {

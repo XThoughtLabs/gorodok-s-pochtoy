@@ -91,7 +91,10 @@ fn tile(h: &mut dyn Holst, r: Resident, x: f32, y: f32, k: f32, time: f32) {
 /// Картинки и позы плитки.
 fn tile_needs(r: Resident) -> (Vec<&'static str>, Vec<&'static str>) {
     let mut wanted = Wanted::default();
-    tile(&mut wanted, r, 0.0, 0.0, 1.0, 0.0);
+    // Плитка движется: пирожок поворачивается, и каждая его сторона это своя картинка.
+    for i in 0..240 {
+        tile(&mut wanted, r, 0.0, 0.0, 1.0, i as f32 * 0.1);
+    }
     let mut poses = poses(r);
     poses.retain(|k| wanted.puppets.contains(*k));
     let mut pictures = arcade_pictures(r);
@@ -306,6 +309,13 @@ mod tests {
             assert!(!asked.puppets.is_empty(), "{r:?}: хозяина не видно");
             let (pictures, poses) = tile_needs(r);
             assert!(pictures.len() > 2, "{r:?}");
+            let mut asked = Wanted::default();
+            for i in 0..60 * 60 {
+                tile(&mut asked, r, 0.0, 0.0, 1.0, i as f32 / 60.0);
+            }
+            for code in &asked.pictures {
+                assert!(pictures.contains(&code.as_str()), "{r:?}: {code}");
+            }
             assert_eq!(poses.len(), (r == Resident::Drakonchik) as usize, "{r:?}");
         }
     }

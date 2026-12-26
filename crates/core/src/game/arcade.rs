@@ -128,13 +128,6 @@ impl Game {
         }
     }
 
-    /// Фраза в ответ на частое нажатие: пока она звучит, заново не начинается.
-    fn say_once(&mut self, code: &str, out: &mut Vec<Command>) {
-        if !self.speech.saying(code) {
-            self.say(code, None, out);
-        }
-    }
-
     fn arcade_finished(&mut self, r: Resident, words: &str, out: &mut Vec<Command>) {
         out.push(Command::Finale);
         self.then(words);

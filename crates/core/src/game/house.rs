@@ -98,10 +98,8 @@ impl Game {
             let request = self.request(r);
             self.then_show(&request, Cue::Ticket);
         } else if self.ticket {
+            // Зовёт хозяин один раз за заход, дальше напоминает только рука.
             self.ticket_reminders += 1;
-            if self.ticket_reminders == 1 {
-                self.then(&format!("{}-poigraem", r.code()));
-            }
         }
     }
 
@@ -110,10 +108,10 @@ impl Game {
         let holding = self.task.as_ref().is_some_and(Task::holding);
         let next = if holding { 2 } else { 1 };
         match r {
-            Resident::Enot => self.say("golub-kuznechik", None, out),
-            Resident::Belka => self.say(&format!("golub-orehi-{next}"), None, out),
-            Resident::Yozh => self.say(&format!("golub-shesterenka-{next}"), None, out),
-            Resident::Kot => self.say(&format!("golub-pirog-{next}"), None, out),
+            Resident::Enot => self.say_once("golub-kuznechik", out),
+            Resident::Belka => self.say_once(&format!("golub-orehi-{next}"), out),
+            Resident::Yozh => self.say_once(&format!("golub-shesterenka-{next}"), out),
+            Resident::Kot => self.say_once(&format!("golub-pirog-{next}"), out),
             Resident::Drakonchik | Resident::Lenivets => {}
         }
     }
@@ -150,26 +148,33 @@ impl Game {
     /// Действие в задании.
     pub(super) fn play(&mut self, action: Action, out: &mut Vec<Command>) {
         let Scene::House(r) = self.scene else { return };
+        let at = match action {
+            Action::Target(id) | Action::Transfer { to: id, .. } => id,
+        };
         let events = self.task.as_mut().map(|t| t.act(action));
         if events.as_ref().is_some_and(|e| !e.is_empty()) {
             // Ребёнок передумал уезжать.
             self.leaving = false;
         }
         for e in events.unwrap_or_default() {
-            self.task_event(r, e, out);
+            self.task_event(r, e, Some(at), out);
         }
     }
 
     pub(super) fn task_step(&mut self, out: &mut Vec<Command>) {
         let Scene::House(r) = self.scene else { return };
+        if self.leaving {
+            // Хозяин прощается: новый раунд и «Поиграем?» его не перебивают.
+            return;
+        }
         let events = self.task.as_mut().map(Task::step);
         for e in events.unwrap_or_default() {
-            self.task_event(r, e, out);
+            self.task_event(r, e, None, out);
         }
     }
 
-    /// Переводит событие задания в звуки, слова и движения.
-    fn task_event(&mut self, r: Resident, e: Event, out: &mut Vec<Command>) {
+    /// Переводит событие задания в звуки, слова и движения. `at` это место, которое нажали.
+    fn task_event(&mut self, r: Resident, e: Event, at: Option<TargetId>, out: &mut Vec<Command>) {
         let who = r.code();
         let i = e.value.max(0) as usize;
         match e.code {
@@ -188,8 +193,9 @@ impl Game {
                 }
             }
             codes::CORRECT => {
-                out.push(Command::React(Actor::Thing(match r {
-                    Resident::Kot => tasks::place(i.saturating_sub(1)),
+                out.push(Command::React(Actor::Thing(match (r, at) {
+                    // У Кота число это сколько гостей уже с пирогом, а рад тот, кому дали.
+                    (Resident::Kot, Some(guest)) => guest,
                     _ => tasks::item(i),
                 })));
                 let sounds = match r {
@@ -214,6 +220,11 @@ impl Game {
                     Resident::Yozh => self.sound(content::MECHANISM, out),
                     _ => {}
                 }
+                if i == tasks::ROUNDS as usize {
+                    // Засчитано сразу: дверь и закрытие игры награду уже не отнимут.
+                    let hints = self.task.as_ref().map_or(0, Task::hints_after_misses);
+                    self.count_task(r, hints, out);
+                }
             }
             tasks::NEXT_ROUND => {
                 if let (Some(t), Some(task)) = (&mut self.life.day.task, &self.task) {
@@ -222,7 +233,7 @@ impl Game {
                 self.then(&format!("{who}-raund"));
                 self.save(out);
             }
-            codes::FINISHED => self.finished_task(r, out),
+            codes::FINISHED => self.thank(r, out),
             _ => {}
         }
     }
@@ -243,19 +254,10 @@ impl Game {
             return;
         }
         match r {
-            Resident::Yozh if e.value > 0 => self.say("yozh-mimo-bolshaya", None, out),
-            Resident::Yozh => self.say("yozh-mimo-malenkaya", None, out),
-            _ => self.say(&format!("{}-mimo", r.code()), None, out),
+            Resident::Yozh if e.value > 0 => self.say_once("yozh-mimo-bolshaya", out),
+            Resident::Yozh => self.say_once("yozh-mimo-malenkaya", out),
+            _ => self.say_once(&format!("{}-mimo", r.code()), out),
         }
-    }
-
-    fn finished_task(&mut self, r: Resident, out: &mut Vec<Command>) {
-        let hints = match self.task.as_ref().map(Task::status) {
-            Some(Status::Finished { hints_after_misses }) => hints_after_misses,
-            _ => 0,
-        };
-        self.count_task(r, hints, out);
-        self.thank(r, out);
     }
 
     /// Задание пройдено. Доставка, марка, подарок и счёт игр уходят в одну запись.
@@ -266,16 +268,17 @@ impl Game {
         self.save(out);
     }
 
-    /// Хозяин благодарит, марка летит в альбом, потом он зовёт поиграть.
+    /// Хозяин благодарит, марка летит в альбом, потом он зовёт поиграть. Похвалу за последний
+    /// раунд он сначала договаривает.
     fn thank(&mut self, r: Resident, out: &mut Vec<Command>) {
         out.push(Command::React(Actor::Resident(r)));
         if r == Resident::Yozh {
             let (repair, fixed) = REPAIRS[self.repair()];
             self.sound(fixed, out);
-            self.say(&format!("yozh-gotovo-{repair}"), None, out);
+            self.then(&format!("yozh-gotovo-{repair}"));
             self.then("yozh-spasibo");
         } else {
-            self.say(&format!("{}-spasibo", r.code()), None, out);
+            self.then(&format!("{}-spasibo", r.code()));
         }
         if self.done.is_some_and(|d| d.letter) {
             out.push(Command::Music(Some(content::MUSIC_REWARD)));
