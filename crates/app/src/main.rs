@@ -37,6 +37,9 @@ fn conf() -> Conf {
         high_dpi: true,
         window_resizable: true,
         fullscreen: cfg!(target_os = "android"),
+        // Сглаживание не нужно: рисуем готовые картинки. Значение 1 по умолчанию на Android
+        // означает «не меньше одной выборки», и в эмуляторе такого режима экрана нет.
+        sample_count: 0,
         ..Default::default()
     }
 }
