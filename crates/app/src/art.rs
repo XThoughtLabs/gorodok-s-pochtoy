@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, VecDeque};
 pub const FOUNTAIN_FRAMES: usize = 8;
 
 pub mod anim {
-    //! Движения кукол, которые нужны площади и комнатам.
+    //! Движения кукол, которые нужны заставке, площади и комнатам.
     pub const IDLE: &str = "dyshit-morgaet";
     pub const HAPPY: &str = "raduetsya";
     pub const WAVE: &str = "mashet";
+    pub const WALK: &str = "idyot";
     pub const TALK: &str = "govorit";
     pub const DOZE: &str = "dremlet";
 }
@@ -141,12 +142,12 @@ pub async fn load_pigeon(manifest: &Manifest) -> Result<PuppetSprite, String> {
     complete(loading.finish(), None)
 }
 
-/// Движения, без которых житель на площадь не выйдет.
+/// Движения, без которых герой не выйдет ни в заставку, ни на площадь.
 pub fn needed_animations(r: Option<Resident>) -> &'static [&'static str] {
     match r {
-        None => &[anim::IDLE, anim::HAPPY, anim::WAVE],
-        Some(Resident::Lenivets) => &[anim::IDLE, anim::HAPPY, anim::TALK, anim::DOZE],
-        Some(_) => &[anim::IDLE, anim::HAPPY],
+        None => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::WALK],
+        Some(Resident::Lenivets) => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::TALK, anim::DOZE],
+        Some(_) => &[anim::IDLE, anim::HAPPY, anim::WAVE],
     }
 }
 

@@ -527,13 +527,17 @@ async fn opening(
         let now = Instant::now();
         let seconds = now.duration_since(last_frame).as_secs_f64();
         last_frame = now;
-        let was_paused = paused;
+        // Время паузы в заставку не идёт. Пауза и возврат могут прийти и за один опрос.
+        let mut active = !paused;
         for raw in input.poll() {
             match raw {
                 RawInput::Paused if !paused => {
                     paused = true;
+                    active = false;
                     sounds.pause();
                     journal.line("pauza vo vremya zagruzki");
+                    // Свёрнутую игру система может закрыть без предупреждения.
+                    journal.flush();
                 }
                 RawInput::Resumed if paused => {
                     paused = false;
@@ -544,8 +548,7 @@ async fn opening(
                 _ => {}
             }
         }
-        // Время паузы в заставку не идёт.
-        if !paused && !was_paused {
+        if active {
             longest = longest.max(seconds);
             let ready = title::partial_cast(&loading).ready();
             if let Some(at) = title.tick(seconds, ready, false, sounds) {
@@ -645,7 +648,11 @@ async fn main() {
     );
     let (town, mut last_frame) = match opened.await {
         Ok(t) => t,
-        Err(e) => return loading_failed(&mut journal, &e).await,
+        Err(e) => {
+            // Под экраном с ошибкой музыке играть незачем.
+            sounds.pause();
+            return loading_failed(&mut journal, &e).await;
+        }
     };
 
     let mut shell = Shell {
@@ -846,6 +853,12 @@ mod asset_tests {
             let puppet = Puppet::new(data).unwrap_or_else(|e| panic!("{code}: {e}"));
             for a in need {
                 assert!(puppet.has_animation(a), "{code}: нет движения {a}");
+            }
+            // Заставка поворачивает руку и голову сама; без гнезда кукла молча не двинется.
+            let mut pose = puppet.pose(art::anim::IDLE, 0.0).unwrap();
+            for slot in ["arm_l", "head"] {
+                let found = puppet.slot_mut(&mut pose, slot).is_some();
+                assert!(found, "{code}: нет гнезда {slot}");
             }
         }
     }
