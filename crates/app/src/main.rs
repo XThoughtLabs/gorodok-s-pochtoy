@@ -1,7 +1,7 @@
-//! «Городок с почтой»: пробная сборка с одной технической сценой.
+//! «Городок с почтой»: оболочка игры.
 //!
-//! Задача пробной сборки: убедиться, что на Windows и Android работают окно и
-//! масштаб, касание, картинки, кукольная анимация, звук и сохранение.
+//! Читает касания, рисует, проигрывает звук и пишет файлы. Что происходит в игре,
+//! решает ядро (`gorodok-core`): оболочка передаёт ему события и выполняет команды.
 
 // В готовой сборке для Windows не открывается чёрное окно консоли.
 #![cfg_attr(
@@ -9,25 +9,40 @@
     windows_subsystem = "windows"
 )]
 
-mod save;
-mod scene;
+mod art;
+mod files;
+mod journal;
+mod motion;
+mod view;
 
+use art::Town;
+use contract::{Action, TargetId};
+use files::{OpenError, RealDisk, Store};
+use gorodok_core::content;
+use gorodok_core::game::{Command, Game, Input, Op, OpResult, Scene};
+use gorodok_core::town::{self, Point};
+use journal::Journal;
+use kit::assets::{self, Manifest};
 use kit::clock::StepClock;
 use kit::gesture::{Gestures, Outcome, RawInput};
-use kit::gfx::{colors, Painter, PuppetSprite};
-use kit::input::Input;
-use kit::puppet::Placement;
+use kit::gfx::{colors, Painter};
 use kit::sound::Sounds;
-use kit::{assets, wav};
+use kit::wav;
 use macroquad::color::Color;
 use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
-use scene::{Effect, Scene, CART_WIDTH, HEROES, HERO_HEIGHT, SPOTS};
+use motion::{Reactions, Ride};
 
-/// Цвет до загрузки картинок и под фоном.
+/// Цвет до загрузки картинок.
 const BACKDROP: Color = Color::new(0.47, 0.66, 0.33, 1.0);
-/// Не чаще одного сохранения за столько шагов, пока тележка едет.
-const SAVE_EVERY_STEPS: u64 = 120;
+/// Цвет занавеса между сценами.
+const CURTAIN: Color = Color::new(0.98, 0.90, 0.68, 1.0);
+/// За сколько секунд занавес закрывается и открывается.
+const CURTAIN_SECONDS: f32 = 0.3;
+/// Звук нажатия, посчитанный программой.
+const TAP: &str = "kasanie";
+/// Строка состояния в журнал раз в столько шагов.
+const STATUS_EVERY_STEPS: u64 = 600;
 
 fn conf() -> Conf {
     Conf {
@@ -44,72 +59,15 @@ fn conf() -> Conf {
     }
 }
 
-struct Pictures {
-    background: Texture2D,
-    cart: Texture2D,
-    heroes: Vec<PuppetSprite>,
-}
-
-async fn load_pictures() -> Result<Pictures, String> {
-    let manifest = assets::load_manifest().await?;
-    let image = |code: &str| {
-        manifest
-            .images
-            .get(code)
-            .cloned()
-            .ok_or(format!("manifest: net kartinki {code}"))
-    };
-    let background = assets::load_texture(&image("fon-ploshchad")?).await?;
-    let cart = assets::load_texture(&image("telezhka")?).await?;
-    let mut heroes = Vec::with_capacity(HEROES.len());
-    for code in HEROES {
-        let path = manifest
-            .puppets
-            .get(code)
-            .ok_or(format!("manifest: net geroya {code}"))?;
-        let sprite = PuppetSprite::load(path).await?;
-        for anim in [scene::ANIM_IDLE, scene::ANIM_HAPPY] {
-            if !sprite.puppet.has_animation(anim) {
-                return Err(format!("{code}: net animacii {anim}"));
-            }
-        }
-        heroes.push(sprite);
-    }
-    Ok(Pictures {
-        background,
-        cart,
-        heroes,
-    })
-}
-
-async fn load_sounds() -> Sounds {
-    // У каждого героя свой колокольчик: три ноты пентатоники от своей ступени.
-    const SCALE: [f32; 9] = [
-        392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66,
-    ];
-    let mut sounds = Sounds::new();
-    sounds.add_generated("kasanie", &wav::tap()).await;
-    sounds.add_generated("fon", &wav::ambience()).await;
-    sounds.add_generated("kolesa", &wav::wheels()).await;
-    for i in 0..HEROES.len() {
-        sounds
-            .add_generated(
-                &format!("geroy-{i}"),
-                &wav::chime(&[SCALE[i], SCALE[i + 1], SCALE[i + 2]]),
-            )
-            .await;
-    }
-    sounds
-}
-
-/// Показывает причину сбоя загрузки вместо падения программы.
-async fn show_failure(message: String) -> ! {
-    macroquad::logging::error!("zagruzka: {message}");
+/// Показывает причину вместо падения программы. `seconds` ограничивает показ.
+async fn show_failure(title: &str, message: &str, seconds: Option<f64>) {
+    macroquad::logging::error!("{title}: {message}");
     let mut painter = Painter::new();
-    loop {
+    let begin = std::time::Instant::now();
+    while seconds.is_none_or(|s| begin.elapsed().as_secs_f64() < s) {
         clear_background(Color::new(0.35, 0.1, 0.1, 1.0));
         painter.begin();
-        painter.debug_text("Zagruzka ne udalas:", 280.0, 300.0, 48.0, colors::WHITE);
+        painter.debug_text(title, 280.0, 300.0, 48.0, colors::WHITE);
         for (i, line) in message.as_bytes().chunks(70).enumerate() {
             painter.debug_text(
                 &String::from_utf8_lossy(line),
@@ -123,40 +81,424 @@ async fn show_failure(message: String) -> ! {
     }
 }
 
+/// Кадр загрузки: полоска точек, которая заполняется.
+async fn show_progress(painter: &mut Painter, part: f32) {
+    clear_background(BACKDROP);
+    painter.begin();
+    for i in 0..10 {
+        let ready = part * 10.0 >= i as f32;
+        let r = if ready { 26.0 } else { 14.0 };
+        let color = Color::new(1.0, 0.97, 0.85, if ready { 1.0 } else { 0.5 });
+        painter.spot(690.0 + 60.0 * i as f32, 540.0, r, r, color);
+    }
+    next_frame().await;
+}
+
+async fn load_town(manifest: &Manifest, painter: &mut Painter) -> Result<Town, String> {
+    let mut failed = String::new();
+    // Не загрузилась площадь: пробуем ещё один раз.
+    for _ in 0..2 {
+        match Town::load(manifest, async |p| show_progress(painter, p).await).await {
+            Ok(t) => return Ok(t),
+            Err(e) => {
+                macroquad::logging::error!("zagruzka: {e}");
+                failed = e;
+            }
+        }
+    }
+    Err(failed)
+}
+
+/// Добавляет звук из файлов игры. Без звука игра идёт дальше.
+async fn add_sound(sounds: &mut Sounds, manifest: &Manifest, code: &str, journal: &mut Journal) {
+    if sounds.has(code) {
+        return;
+    }
+    let result = match manifest.sounds.get(code) {
+        Some(file) => match assets::load_bytes(file).await {
+            Ok(bytes) => sounds.add_ogg(code, &bytes).await,
+            Err(e) => Err(e),
+        },
+        None => Err("net v spiske".to_string()),
+    };
+    if let Err(e) = result {
+        journal.line(&format!("zvuk {code}: {e}"));
+    }
+}
+
+/// Переход между сценами: занавес закрывается, сцена грузится, занавес открывается.
+#[derive(Default)]
+enum Curtain {
+    #[default]
+    Open,
+    Closing {
+        op: Op,
+        scene: Scene,
+        part: f32,
+    },
+    /// Закрыт. Первый такой кадр уже нарисован, можно грузить.
+    Closed {
+        op: Op,
+        scene: Scene,
+    },
+    Opening {
+        part: f32,
+    },
+}
+
+impl Curtain {
+    fn alpha(&self) -> f32 {
+        match self {
+            Curtain::Open => 0.0,
+            Curtain::Closing { part, .. } => part.min(1.0),
+            Curtain::Closed { .. } => 1.0,
+            Curtain::Opening { part } => (1.0 - part).max(0.0),
+        }
+    }
+
+    fn tick(&mut self, seconds: f32) {
+        let step = seconds / CURTAIN_SECONDS;
+        *self = match std::mem::take(self) {
+            Curtain::Closing { op, scene, part } if part >= 1.0 => Curtain::Closed { op, scene },
+            Curtain::Closing { op, scene, part } => Curtain::Closing {
+                op,
+                scene,
+                part: part + step,
+            },
+            Curtain::Opening { part } if part < 1.0 => Curtain::Opening { part: part + step },
+            Curtain::Opening { .. } => Curtain::Open,
+            other => other,
+        };
+    }
+}
+
+/// Кольцо на земле в том месте, куда нажали.
+struct Ripple {
+    at: Point,
+    started: f32,
+}
+
+struct Shell {
+    game: Game,
+    manifest: Manifest,
+    town: Town,
+    /// Фон открытой комнаты.
+    room: Option<Texture2D>,
+    /// Что сейчас нарисовано. От сцены ядра отстаёт на время занавеса.
+    shown: Scene,
+    curtain: Curtain,
+    ride: Option<Ride>,
+    reactions: Reactions,
+    ripple: Option<Ripple>,
+    pressed: Option<TargetId>,
+    sounds: Sounds,
+    store: Store,
+    save_failed: bool,
+    journal: Journal,
+    now: f32,
+    taps: u32,
+    rooms_opened: u32,
+}
+
+impl Shell {
+    /// Передаёт событие ядру и выполняет его команды.
+    fn tell(&mut self, input: Input) {
+        let mut queue = std::collections::VecDeque::from(self.game.handle(input));
+        while let Some(command) = queue.pop_front() {
+            if let Some(answer) = self.run(command) {
+                queue.extend(self.game.handle(answer));
+            }
+        }
+    }
+
+    fn begin(&mut self) {
+        for command in self.game.begin() {
+            self.run(command);
+        }
+    }
+
+    /// Выполняет команду. Возвращает итог, если он известен сразу.
+    fn run(&mut self, command: Command) -> Option<Input> {
+        match command {
+            Command::Sound(code) => self.sounds.play(code, 0.9),
+            Command::Music(code) => self.sounds.set_music(code),
+            Command::React(who) => self.reactions.start(who, self.now),
+            Command::Move { op, path } => {
+                self.ride = Some(Ride::new(op, self.game.cart(), path));
+            }
+            Command::Cancel(op) => {
+                self.ride.take_if(|r| r.op == op);
+            }
+            Command::OpenScene { op, scene } => {
+                self.curtain = Curtain::Closing {
+                    op,
+                    scene,
+                    part: self.curtain.alpha(),
+                };
+            }
+            Command::Save { op, snapshot } => {
+                let begin = std::time::Instant::now();
+                let result = self.store.write(&snapshot);
+                let took = begin.elapsed().as_millis();
+                self.save_failed = result.is_err();
+                let result = match result {
+                    Ok(()) => {
+                        self.journal.line(&format!("zapis {took} ms: {snapshot:?}"));
+                        OpResult::Done
+                    }
+                    Err(e) => {
+                        self.journal.line(&format!("zapis NE UDALAS: {e}"));
+                        OpResult::Failed
+                    }
+                };
+                return Some(Input::Finished(op, result));
+            }
+        }
+        None
+    }
+
+    /// Сцена за закрытым занавесом: прежнее убирается из памяти, новое грузится.
+    async fn load(&mut self, op: Op, scene: Scene) {
+        let begin = std::time::Instant::now();
+        self.room = None;
+        let (keep, result) = match scene {
+            Scene::Title => (content::MUSIC_TITLE, Ok(None)),
+            Scene::Square => (content::MUSIC_SQUARE, Ok(None)),
+            Scene::House(r) => (r.music(), art::load_room(&self.manifest, r).await.map(Some)),
+        };
+        for code in all_music() {
+            // Музыка площади остаётся в памяти: на площадь возвращаются чаще всего.
+            if code != keep && code != content::MUSIC_SQUARE {
+                self.sounds.remove(code);
+            }
+        }
+        let result = match result {
+            Ok(room) => {
+                self.room = room;
+                add_sound(&mut self.sounds, &self.manifest, keep, &mut self.journal).await;
+                OpResult::Done
+            }
+            Err(e) => {
+                self.journal.line(&format!("scena {scene:?}: {e}"));
+                OpResult::Failed
+            }
+        };
+        if let (Scene::House(_), OpResult::Done) = (scene, result) {
+            self.rooms_opened += 1;
+        }
+        self.journal.line(&format!(
+            "scena {scene:?}: {result:?}, {} ms, domov otkryto {}",
+            begin.elapsed().as_millis(),
+            self.rooms_opened
+        ));
+        self.curtain = Curtain::Opening { part: 0.0 };
+        // Неудача ведёт в другую сцену: ядро само попросит её открыть.
+        if result == OpResult::Done {
+            self.shown = scene;
+        }
+        self.tell(Input::Finished(op, result));
+    }
+
+    /// Жест распознан: отклик на экране и действие для ядра.
+    fn gesture(&mut self, outcome: Outcome, at: (f32, f32)) {
+        match outcome {
+            Outcome::None => {}
+            Outcome::Feedback(id) => {
+                self.taps += 1;
+                self.pressed = Some(id);
+                self.sounds.play_tap(TAP, 0.7);
+            }
+            Outcome::Fired(id) => {
+                self.pressed = None;
+                if let Some(r) = &self.ride {
+                    let at = r.at();
+                    self.tell(Input::CartAt(at));
+                }
+                if id == town::GROUND {
+                    let at = Point::new(at.0, at.1);
+                    self.ripple = Some(Ripple {
+                        at,
+                        started: self.now,
+                    });
+                    self.tell(Input::GoTo(at));
+                } else {
+                    self.tell(Input::Action(Action::Target(id)));
+                }
+            }
+            // Переносить в городке нечего: палец ушёл на другую цель, это отмена.
+            Outcome::Dropped { .. } | Outcome::Cancelled(_) => self.pressed = None,
+        }
+    }
+
+    /// Один шаг активного времени.
+    fn step(&mut self) {
+        self.now += 1.0 / contract::STEPS_PER_SECOND as f32;
+        let arrived = self.ride.as_mut().and_then(|r| r.step().then_some(r.op));
+        if let Some(op) = arrived {
+            self.tell(Input::Finished(op, OpResult::Done));
+            self.ride.take_if(|r| r.op == op);
+        }
+    }
+
+    fn draw(&self, painter: &mut Painter, alpha: f32) {
+        clear_background(BACKDROP);
+        let moment = view::Moment {
+            reactions: &self.reactions,
+            now: self.now,
+            cart: self
+                .ride
+                .as_ref()
+                .map_or(self.game.cart(), |r| r.shown(alpha)),
+            riding: self.ride.is_some(),
+            pressed: self.pressed,
+        };
+        match (self.shown, &self.room) {
+            (Scene::House(r), Some(back)) => view::room(painter, &self.town, back, r, &moment),
+            (Scene::Title, _) => view::title(painter, &self.town, &moment),
+            _ => {
+                view::square(painter, &self.town, &moment);
+                if let Some(r) = &self.ripple {
+                    let part = (self.now - r.started) / 0.5;
+                    if part < 1.0 {
+                        let color = Color::new(1.0, 1.0, 0.9, 0.8 * (1.0 - part));
+                        painter.ring(r.at.x, r.at.y, 20.0 + 45.0 * part, 7.0, color);
+                    }
+                }
+            }
+        }
+        let alpha = self.curtain.alpha();
+        if alpha > 0.0 {
+            painter.cover(Color {
+                a: alpha,
+                ..CURTAIN
+            });
+        }
+        painter.bars();
+    }
+
+    fn status(&self, painter: &Painter, step: u64) -> String {
+        let v = painter.view();
+        let cart = self.game.cart();
+        format!(
+            "FPS {} scena {:?} ekran {:.0}x{:.0} shag {step} kasaniy {} domov {} telezhka {:.0},{:.0}{}{}",
+            macroquad::time::get_fps(),
+            self.game.scene(),
+            v.screen_w,
+            v.screen_h,
+            self.taps,
+            self.rooms_opened,
+            cart.at.x,
+            cart.at.y,
+            if self.save_failed { " ZAPIS NE UDALAS" } else { "" },
+            match self.game.failed_scene() {
+                Some(s) => format!(" ne otkrylas {s:?}"),
+                None => String::new(),
+            },
+        )
+    }
+}
+
+fn all_music() -> Vec<&'static str> {
+    let mut all = vec![content::MUSIC_TITLE, content::MUSIC_SQUARE];
+    all.extend(content::Resident::ALL.map(content::Resident::music));
+    all
+}
+
+/// Строка журнала для события ввода.
+fn describe(raw: &RawInput, at: Option<(f32, f32)>, outcome: Outcome, step: u64) -> String {
+    let what = match raw {
+        RawInput::Down { .. } => "vniz",
+        RawInput::Up { .. } => "vverh",
+        RawInput::Cancel { .. } => "otmena",
+        RawInput::Paused => "pauza",
+        RawInput::Resumed => "vozvrat",
+    };
+    let place = match (raw, at) {
+        (RawInput::Down { pointer, .. } | RawInput::Up { pointer, .. }, Some((x, y))) => {
+            let who = match u64::MAX - pointer {
+                n @ 0..=3 => format!("mysh-{n}"),
+                _ => format!("palec-{pointer}"),
+            };
+            format!(" {who} {x:.0},{y:.0}")
+        }
+        _ => String::new(),
+    };
+    format!("kasanie shag {step} {what}{place} {outcome:?}")
+}
+
 #[macroquad::main(conf)]
 async fn main() {
     // Первый кадр до загрузки, чтобы окно не стояло белым.
     clear_background(BACKDROP);
     next_frame().await;
 
-    let pictures = match load_pictures().await {
-        Ok(p) => p,
-        Err(e) => show_failure(e).await,
+    let dir = files::save_dir();
+    let (store, snapshot, loaded) = match Store::open(dir.clone(), RealDisk) {
+        Ok(s) => s,
+        Err(OpenError::Busy) => {
+            show_failure("Igra uzhe otkryta", "Zakroyte vtoroe okno.", Some(4.0)).await;
+            return;
+        }
     };
-    let mut sounds = load_sounds().await;
+    let mut journal = Journal::new(&dir);
+    journal.line(&format!(
+        "zapusk, versiya {}, sohranenie {loaded:?}: {snapshot:?}",
+        env!("CARGO_PKG_VERSION")
+    ));
+    journal.flush();
 
-    let save_dir = save::save_dir();
-    let (saved, loaded) = save::load(&save_dir);
-    let mut scene = Scene::new(&saved);
-    // Если сохранение есть, но не читается, игра в него не пишет.
-    let may_write = loaded != save::Loaded::Unreadable;
-    let mut save_failed = false;
-    let mut last_save_step = 0u64;
-
-    let mut input = Input::new();
-    let mut gestures = Gestures::new();
-    gestures.set_point_target(Some(scene::BACKGROUND));
-    let mut clock = StepClock::new();
+    let begin = std::time::Instant::now();
     let mut painter = Painter::new();
-    let mut effects: Vec<Effect> = Vec::new();
+    let manifest = match assets::load_manifest().await {
+        Ok(m) => m,
+        Err(e) => return show_failure("Zagruzka ne udalas", &e, None).await,
+    };
+    let town = match load_town(&manifest, &mut painter).await {
+        Ok(t) => t,
+        Err(e) => return show_failure("Zagruzka ne udalas", &e, None).await,
+    };
+    let mut sounds = Sounds::new();
+    sounds.add_generated(TAP, &wav::tap()).await;
+    for code in content::effects() {
+        add_sound(&mut sounds, &manifest, code, &mut journal).await;
+    }
+    journal.line(&format!("zagruzka {} ms", begin.elapsed().as_millis()));
+
+    let mut shell = Shell {
+        game: Game::new(snapshot),
+        manifest,
+        town,
+        room: None,
+        shown: Scene::Title,
+        curtain: Curtain::Open,
+        ride: None,
+        reactions: Reactions::default(),
+        ripple: None,
+        pressed: None,
+        sounds,
+        store,
+        save_failed: false,
+        journal,
+        now: 0.0,
+        taps: 0,
+        rooms_opened: 0,
+    };
+    // Занавес закрыт с самого начала и открывается уже над заставкой.
+    shell.curtain = Curtain::Opening { part: 0.0 };
+    shell.begin();
+
+    let mut input = kit::input::Input::new();
+    let mut gestures = Gestures::new();
+    gestures.set_point_target(Some(town::GROUND));
+    let mut clock = StepClock::new();
     let mut paused = false;
-    let mut fingers_down = 0i32;
+    let mut show_status = false;
+    let mut last_status = 0u64;
     // Свои монотонные часы: системные могут быть переведены.
     let mut last_frame = std::time::Instant::now();
 
     // Закрытие окна сначала сохраняет игру.
     macroquad::input::prevent_quit();
-    sounds.start_loop("fon", 0.5);
 
     loop {
         let now = std::time::Instant::now();
@@ -166,50 +508,54 @@ async fn main() {
         // Смена размера экрана отменяет жест: цель могла уехать из-под пальца.
         if painter.begin() {
             let o = gestures.cancel();
-            scene.on_gesture(o, (0.0, 0.0), &mut effects);
+            shell.gesture(o, (0.0, 0.0));
         }
         let view = *painter.view();
         let mut resumed = false;
 
         for raw in input.poll() {
+            // Пауза: приложение свернули или окно потеряло фокус. Событие может прийти
+            // дважды, поэтому обработка безопасна при повторе.
             match raw {
-                // Пауза: приложение свернули или окно потеряло фокус. Событие может
-                // прийти дважды, поэтому обработка безопасна при повторе.
-                RawInput::Paused => {
-                    if !paused {
-                        paused = true;
-                        sounds.stop_all_loops();
-                        if may_write && scene.dirty {
-                            save_failed = save::store(&save_dir, &scene.snapshot()).is_err();
-                            scene.dirty = save_failed;
-                        }
-                    }
-                    fingers_down = 0;
-                }
                 RawInput::Resumed => {
                     if paused {
                         paused = false;
                         resumed = true;
-                        sounds.start_loop("fon", 0.5);
-                        if scene.cart_goal.is_some() {
-                            sounds.start_loop("kolesa", 0.6);
-                        }
+                        shell.sounds.resume();
+                        shell.journal.line("vozvrat");
+                        shell.tell(Input::Resume);
                     }
                     continue;
                 }
-                // На паузе касания в сцену не подаются.
                 _ if paused => continue,
-                RawInput::Down { .. } => fingers_down += 1,
-                RawInput::Up { .. } | RawInput::Cancel { .. } => {
-                    fingers_down = (fingers_down - 1).max(0)
-                }
+                _ => {}
             }
-            let point = match raw {
-                RawInput::Up { x, y, .. } => view.to_canvas(x, y),
-                _ => (0.0, 0.0),
+            let step = clock.next_step();
+            let at = match raw {
+                RawInput::Down { x, y, .. } | RawInput::Up { x, y, .. } => {
+                    Some(view.to_canvas(x, y))
+                }
+                _ => None,
             };
-            let outcome: Outcome = gestures.feed(raw, &view, scene.targets(), clock.next_step());
-            scene.on_gesture(outcome, point, &mut effects);
+            // Цели берутся заново для каждого события: прошлое могло их изменить.
+            let outcome = gestures.feed(raw, &view, &shell.game.targets(), step);
+            shell.journal.line(&describe(&raw, at, outcome, step));
+            shell.gesture(outcome, at.unwrap_or_default());
+            if raw == RawInput::Paused {
+                paused = true;
+                shell.tell(Input::Pause);
+                shell.sounds.pause();
+                shell.journal.flush();
+            }
+        }
+
+        let quitting = macroquad::input::is_quit_requested();
+        if quitting {
+            // Как пауза: идущее движение считается законченным, состояние пишется.
+            shell.tell(Input::Pause);
+            shell.journal.line("vyhod");
+            shell.journal.flush();
+            break;
         }
 
         if resumed {
@@ -217,116 +563,42 @@ async fn main() {
             clock.resume();
         } else if !paused {
             for _ in 0..clock.advance(frame_seconds) {
-                scene.step(&mut effects);
+                shell.step();
             }
+            // Длинный кадр загрузки не должен проглотить занавес целиком.
+            let seconds = frame_seconds.min(0.05) as f32;
+            shell.sounds.tick(seconds);
+            shell.curtain.tick(seconds);
         }
 
-        for e in effects.drain(..) {
-            match e {
-                Effect::TapSound => sounds.play("kasanie", 0.8),
-                Effect::HeroSound(i) => sounds.play(&format!("geroy-{i}"), 0.9),
-                Effect::CartStarted => sounds.start_loop("kolesa", 0.6),
-                Effect::CartStopped => sounds.stop_loop("kolesa"),
-            }
-        }
-
-        // Сохранение: сразу, когда тележка стоит, и не чаще раза в две секунды в пути.
-        // Неудачная запись повторяется через две секунды.
         let step = clock.next_step();
-        let quitting = macroquad::input::is_quit_requested();
-        let due = if save_failed || scene.cart_goal.is_some() {
-            step >= last_save_step + SAVE_EVERY_STEPS
-        } else {
-            true
-        };
-        if may_write && scene.dirty && (due || quitting) {
-            save_failed = save::store(&save_dir, &scene.snapshot()).is_err();
-            scene.dirty = save_failed;
-            last_save_step = step;
+        if step >= last_status + STATUS_EVERY_STEPS {
+            last_status = step;
+            let line = shell.status(&painter, step);
+            shell.journal.line(&line);
+            shell.journal.flush();
         }
-        if quitting {
-            break;
+        if macroquad::input::is_key_pressed(macroquad::input::KeyCode::F3) {
+            show_status = !show_status;
         }
 
-        draw(&mut painter, &pictures, &scene);
-        let fps = macroquad::time::get_fps();
-        let line1 = format!(
-            "FPS {fps}  screen {:.0}x{:.0}  scale {:.3}  fingers {fingers_down}  step {step}",
-            view.screen_w, view.screen_h, view.scale
-        );
-        let line2 = format!(
-            "taps {}  save: {}{}  v{}",
-            scene.taps,
-            match loaded {
-                save::Loaded::Fresh => "new",
-                save::Loaded::Restored => "restored",
-                save::Loaded::Damaged => "damaged file set aside",
-                save::Loaded::Newer => "newer version file set aside",
-                save::Loaded::Unreadable => "FILE UNREADABLE, not writing",
-            },
-            match (save_failed, paused) {
-                (true, _) => "  WRITE FAILED",
-                (false, true) => "  PAUSED",
-                _ => "",
-            },
-            env!("CARGO_PKG_VERSION")
-        );
-        painter.rect(250.0, 10.0, 1000.0, 84.0, Color::new(0.0, 0.0, 0.0, 0.45));
-        painter.debug_text(&line1, 264.0, 44.0, 32.0, colors::WHITE);
-        painter.debug_text(&line2, 264.0, 80.0, 32.0, colors::WHITE);
-        painter.bars();
-
+        shell.draw(&mut painter, clock.alpha());
+        if show_status {
+            painter.rect(250.0, 10.0, 1420.0, 44.0, Color::new(0.0, 0.0, 0.0, 0.5));
+            painter.debug_text(
+                &shell.status(&painter, step),
+                262.0,
+                40.0,
+                26.0,
+                colors::WHITE,
+            );
+        }
         next_frame().await;
-    }
-}
 
-fn draw(painter: &mut Painter, pictures: &Pictures, scene: &Scene) {
-    clear_background(BACKDROP);
-    painter.image(
-        &pictures.background,
-        0.0,
-        0.0,
-        contract::CANVAS_W as f32,
-        contract::CANVAS_H as f32,
-        colors::WHITE,
-    );
-
-    // Что ниже на экране, то ближе: рисуется позже.
-    let mut order: Vec<(f32, Option<usize>)> =
-        (0..HEROES.len()).map(|i| (SPOTS[i].1, Some(i))).collect();
-    order.push((scene.cart.1, None));
-    order.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-    for (_, who) in order {
-        match who {
-            Some(i) => {
-                let sprite = &pictures.heroes[i];
-                let (anim, time) = scene.hero_anim(i);
-                // Нажатый герой чуть крупнее: видно, что касание принято.
-                let grow = if scene.hero_pressed(i) { 1.06 } else { 1.0 };
-                let scale = HERO_HEIGHT / sprite.puppet.data().bounds[3] * grow;
-                let place = Placement {
-                    x: SPOTS[i].0,
-                    y: SPOTS[i].1,
-                    scale,
-                    flip: false,
-                };
-                painter.puppet(sprite, anim, time, &place, colors::WHITE);
-            }
-            None => {
-                let (w, h) = (pictures.cart.width(), pictures.cart.height());
-                let height = CART_WIDTH * h / w;
-                let (x, y) = (scene.cart.0 - CART_WIDTH / 2.0, scene.cart.1 - height);
-                painter.image_flipped(
-                    &pictures.cart,
-                    x,
-                    y,
-                    CART_WIDTH,
-                    height,
-                    scene.cart_flip,
-                    colors::WHITE,
-                );
-            }
+        if let Curtain::Closed { op, scene } = shell.curtain {
+            shell.load(op, scene).await;
+            // Время загрузки в игру не идёт.
+            last_frame = std::time::Instant::now();
         }
     }
 }
@@ -334,57 +606,125 @@ fn draw(painter: &mut Painter, pictures: &Pictures, scene: &Scene) {
 #[cfg(test)]
 mod asset_tests {
     //! Проверка, что файлы игры в репозитории целы и согласованы с кодом.
+    use crate::art;
+    use gorodok_core::content::{self, Resident};
     use kit::assets::Manifest;
     use kit::puppet::{Puppet, PuppetData};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    fn assets() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    fn root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn manifest() -> Manifest {
+        serde_json::from_slice(&std::fs::read(root().join("assets/manifest.json")).unwrap())
+            .unwrap()
     }
 
     #[test]
-    fn every_file_named_in_manifest_exists_and_every_hero_is_valid() {
-        let root = assets();
-        let manifest: Manifest =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
-        for code in ["fon-ploshchad", "telezhka"] {
-            assert!(
-                root.join(&manifest.images[code]).is_file(),
-                "нет картинки {code}"
-            );
+    fn every_picture_the_game_asks_for_is_there() {
+        let m = manifest();
+        let rooms = Resident::ALL
+            .into_iter()
+            .filter(|r| r.at_home_by_day())
+            .map(art::room_code);
+        for code in art::town_codes().into_iter().chain(rooms) {
+            let file = m
+                .images
+                .get(&code)
+                .unwrap_or_else(|| panic!("нет картинки {code}"));
+            assert!(root().join("assets").join(file).is_file(), "нет {file}");
         }
-        for code in super::HEROES {
-            let rel = &manifest.puppets[code];
+        for point in ["derevo/ptichka", "kolokol/os", "dom-kot/dym"] {
+            assert!(m.points.contains_key(point), "нет точки {point}");
+        }
+    }
+
+    #[test]
+    fn every_hero_is_whole_and_knows_its_movements() {
+        let m = manifest();
+        let who = Resident::ALL.map(|r| (r.code(), art::needed_animations(Some(r))));
+        for (code, need) in who
+            .into_iter()
+            .chain([("golub", art::needed_animations(None))])
+        {
+            let rel = &m.puppets[code];
             let data: PuppetData =
-                serde_json::from_slice(&std::fs::read(root.join(rel)).unwrap()).unwrap();
-            let dir = root.join(kit::assets::parent_dir(rel));
+                serde_json::from_slice(&std::fs::read(root().join("assets").join(rel)).unwrap())
+                    .unwrap();
+            let dir = root().join("assets").join(kit::assets::parent_dir(rel));
             for part in &data.parts {
-                assert!(
-                    dir.join(&part.file).is_file(),
-                    "{code}: нет файла {}",
-                    part.file
-                );
+                assert!(dir.join(&part.file).is_file(), "{code}: {}", part.file);
             }
             let puppet = Puppet::new(data).unwrap_or_else(|e| panic!("{code}: {e}"));
-            for anim in [super::scene::ANIM_IDLE, super::scene::ANIM_HAPPY] {
-                assert!(puppet.has_animation(anim), "{code}: нет анимации {anim}");
+            for a in need {
+                assert!(puppet.has_animation(a), "{code}: нет движения {a}");
             }
+        }
+    }
+
+    #[test]
+    fn every_sound_the_game_asks_for_is_a_whole_file() {
+        let m = manifest();
+        // У дома ленивца днём музыки нет: дом закрыт.
+        let music = super::all_music()
+            .into_iter()
+            .filter(|&c| c != Resident::Lenivets.music());
+        for code in content::effects().into_iter().chain(music) {
+            let file = m
+                .sounds
+                .get(code)
+                .unwrap_or_else(|| panic!("нет звука {code}"));
+            let bytes = std::fs::read(root().join("assets").join(file)).unwrap();
+            kit::ogg::check(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
+    }
+
+    fn files(dir: &Path, base: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files(&p, base, out);
+            } else {
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy();
+                out.push(rel.replace('\\', "/"));
+            }
+        }
+    }
+
+    #[test]
+    fn every_file_in_assets_has_a_licence_record() {
+        let mut records = String::new();
+        for e in std::fs::read_dir(root().join("licenses")).unwrap() {
+            records += &std::fs::read_to_string(e.unwrap().path()).unwrap();
+        }
+        // Запись это путь в обратных кавычках; `*` в конце значит «всё внутри».
+        let records: Vec<&str> = records.split('`').skip(1).step_by(2).collect();
+        let mut all = Vec::new();
+        files(&root().join("assets"), &root(), &mut all);
+        assert!(all.len() > 100);
+        for f in all {
+            assert!(
+                records.iter().any(|r| match r.strip_suffix('*') {
+                    Some(start) => f.starts_with(start),
+                    None => *r == f,
+                }),
+                "нет записи о лицензии: {f}"
+            );
         }
     }
 
     #[test]
     fn android_package_name_matches_save_folder_and_program_name() {
-        let manifest =
-            std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-                .unwrap();
-        let line = format!("package_name = \"{}\"", crate::save::ANDROID_PACKAGE);
+        let manifest = std::fs::read_to_string(root().join("crates/app/Cargo.toml")).unwrap();
+        let line = format!("package_name = \"{}\"", crate::files::ANDROID_PACKAGE);
         assert!(
             manifest.contains(&line),
-            "имя пакета в Cargo.toml и в save.rs разное"
+            "имя пакета в Cargo.toml и в files.rs разное"
         );
         // Упаковщик грузит библиотеку по последней части имени пакета.
         assert_eq!(
-            crate::save::ANDROID_PACKAGE.rsplit('.').next(),
+            crate::files::ANDROID_PACKAGE.rsplit('.').next(),
             Some(env!("CARGO_PKG_NAME"))
         );
     }

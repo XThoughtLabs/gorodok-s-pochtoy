@@ -9,9 +9,9 @@ use crate::puppet::{Placement, Puppet, PuppetData, Quad};
 use contract::{CANVAS_H, CANVAS_W};
 use macroquad::color::Color;
 use macroquad::models::{draw_mesh, Mesh, Vertex};
-use macroquad::shapes::draw_rectangle;
+use macroquad::shapes::{draw_circle_lines, draw_rectangle};
 use macroquad::text::{draw_text_ex, TextParams};
-use macroquad::texture::{draw_texture_ex, DrawTextureParams, Texture2D};
+use macroquad::texture::{draw_texture_ex, DrawTextureParams, FilterMode, Texture2D};
 use macroquad::window::{screen_height, screen_width};
 
 pub use macroquad::color::colors;
@@ -44,6 +44,8 @@ pub struct Painter {
     view: Viewport,
     quads: Vec<Quad>,
     mesh: Mesh,
+    /// Мягкое круглое пятно: дым, тени, брызги.
+    spot: Texture2D,
 }
 
 impl Painter {
@@ -56,6 +58,7 @@ impl Painter {
                 indices: vec![0, 1, 2, 0, 2, 3],
                 texture: None,
             },
+            spot: spot_texture(),
         }
     }
 
@@ -104,6 +107,49 @@ impl Painter {
         let (sx, sy) = self.view.to_screen(x, y);
         let s = self.view.scale;
         draw_rectangle(sx, sy, w * s, h * s, color);
+    }
+
+    /// Рисует картинку, повёрнутую вокруг точки холста `pivot`. Угол в градусах,
+    /// положительный поворачивает по часовой стрелке.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_rotated(
+        &self,
+        texture: &Texture2D,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        degrees: f32,
+        pivot: (f32, f32),
+        tint: Color,
+    ) {
+        let (sx, sy) = self.view.to_screen(x, y);
+        let (px, py) = self.view.to_screen(pivot.0, pivot.1);
+        let s = self.view.scale;
+        let params = DrawTextureParams {
+            dest_size: Some(macroquad::math::vec2(w * s, h * s)),
+            rotation: degrees.to_radians(),
+            pivot: Some(macroquad::math::vec2(px, py)),
+            ..Default::default()
+        };
+        draw_texture_ex(texture, sx, sy, tint, params);
+    }
+
+    /// Мягкое пятно с центром (x, y) и полуразмерами `rx`, `ry`: клуб дыма, тень.
+    pub fn spot(&self, x: f32, y: f32, rx: f32, ry: f32, color: Color) {
+        self.image(&self.spot, x - rx, y - ry, 2.0 * rx, 2.0 * ry, color);
+    }
+
+    /// Кольцо: место, куда нажали.
+    pub fn ring(&self, x: f32, y: f32, r: f32, thickness: f32, color: Color) {
+        let (sx, sy) = self.view.to_screen(x, y);
+        let s = self.view.scale;
+        draw_circle_lines(sx, sy, r * s, thickness * s, color);
+    }
+
+    /// Закрашивает весь экран: занавес между сценами.
+    pub fn cover(&self, color: Color) {
+        draw_rectangle(0.0, 0.0, self.view.screen_w, self.view.screen_h, color);
     }
 
     /// Кукла в заданной позе анимации.
@@ -167,6 +213,24 @@ impl Painter {
             },
         );
     }
+}
+
+/// Белый круг, прозрачность которого плавно растёт к краю.
+fn spot_texture() -> Texture2D {
+    const N: u16 = 64;
+    let half = N as f32 / 2.0;
+    let mut bytes = Vec::with_capacity(N as usize * N as usize * 4);
+    for y in 0..N {
+        for x in 0..N {
+            let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
+            let far = (dx.hypot(dy) / half).min(1.0);
+            let a = 1.0 - far * far * (3.0 - 2.0 * far);
+            bytes.extend([255, 255, 255, (a * 255.0) as u8]);
+        }
+    }
+    let texture = Texture2D::from_rgba8(N, N, &bytes);
+    texture.set_filter(FilterMode::Linear);
+    texture
 }
 
 impl Default for Painter {

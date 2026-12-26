@@ -1,16 +1,42 @@
 //! Звук по кодам. Сцена называет код, а не файл.
 //!
-//! Неизвестный код и сбой загрузки не роняют игру: звук просто не играет, а в журнал
-//! идёт строка.
+//! Движок просто складывает всё, что играет, и не сообщает, когда звук кончился.
+//! Поэтому счёт ведётся здесь (раздел 15 архитектуры): коротких эффектов не больше
+//! четырёх, и одно место из четырёх всегда оставлено звуку нажатия; музыка одна и
+//! меняется плавно. Неизвестный код и сбой загрузки не роняют игру: звук просто не
+//! играет, а в журнал идёт строка.
 
+use crate::ogg;
 use crate::wav::wav_bytes;
 use macroquad::audio::{self, PlaySoundParams, Sound};
 use std::collections::HashMap;
 
+/// Сколько коротких эффектов играет сразу, не считая звука нажатия.
+const EFFECTS: usize = 3;
+/// Громкость музыки: тише эффектов.
+const MUSIC_VOLUME: f32 = 0.7;
+/// За сколько секунд музыка уходит и приходит.
+const FADE: f32 = 0.6;
+
+struct Loaded {
+    sound: Sound,
+    seconds: f32,
+}
+
+/// Набор звуков, загруженных по кодам.
 #[derive(Default)]
 pub struct Sounds {
-    map: HashMap<String, Sound>,
+    map: HashMap<String, Loaded>,
     looping: Vec<String>,
+    effects: Slots,
+    music: Fader,
+    /// Секунды активного времени.
+    now: f64,
+    silent: bool,
+}
+
+fn params(looped: bool, volume: f32) -> PlaySoundParams {
+    PlaySoundParams { looped, volume }
 }
 
 impl Sounds {
@@ -18,73 +44,263 @@ impl Sounds {
         Sounds::default()
     }
 
-    /// Регистрирует звук, посчитанный в памяти.
+    /// Добавляет звук, посчитанный программой.
     pub async fn add_generated(&mut self, code: &str, samples: &[f32]) {
-        self.add_bytes(code, &wav_bytes(samples)).await;
-    }
-
-    /// Регистрирует звук из содержимого файла WAV или OGG.
-    pub async fn add_bytes(&mut self, code: &str, bytes: &[u8]) {
-        match audio::load_sound_from_bytes(bytes).await {
-            Ok(s) => {
-                self.map.insert(code.to_string(), s);
-            }
-            Err(e) => {
-                macroquad::logging::warn!("zvuk {code}: {e:?}");
-            }
+        let seconds = samples.len() as f32 / crate::wav::SAMPLE_RATE as f32;
+        if let Err(e) = self.insert(code, &wav_bytes(samples), seconds).await {
+            macroquad::logging::warn!("zvuk {code}: {e}");
         }
     }
 
+    /// Добавляет звук из файла Ogg Vorbis. Испорченный файл не принимается: движок
+    /// остановил бы на нём игру.
+    pub async fn add_ogg(&mut self, code: &str, bytes: &[u8]) -> Result<(), String> {
+        let info = ogg::check(bytes)?;
+        self.insert(code, bytes, info.seconds).await
+    }
+
+    async fn insert(&mut self, code: &str, bytes: &[u8], seconds: f32) -> Result<(), String> {
+        let sound = audio::load_sound_from_bytes(bytes)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        self.map.insert(code.to_string(), Loaded { sound, seconds });
+        Ok(())
+    }
+
+    /// Убирает звук из памяти.
+    pub fn remove(&mut self, code: &str) {
+        if let Some(l) = self.map.remove(code) {
+            audio::stop_sound(&l.sound);
+        }
+        self.looping.retain(|c| c != code);
+        self.music.forget(code);
+    }
+
+    /// Есть ли такой звук.
     pub fn has(&self, code: &str) -> bool {
         self.map.contains_key(code)
     }
 
-    /// Играет звук один раз.
-    pub fn play(&self, code: &str, volume: f32) {
-        if let Some(s) = self.map.get(code) {
-            audio::play_sound(
-                s,
-                PlaySoundParams {
-                    looped: false,
-                    volume,
-                },
-            );
+    /// Проигрывает короткий эффект один раз. Тот же звук начинается заново, лишний
+    /// четвёртый вытесняет самый старый.
+    pub fn play(&mut self, code: &str, volume: f32) {
+        if self.silent {
+            return;
+        }
+        let Some(l) = self.map.get(code) else { return };
+        if let Some(old) = self.effects.start(code, self.now, l.seconds) {
+            if let Some(o) = self.map.get(&old) {
+                audio::stop_sound(&o.sound);
+            }
+        }
+        audio::stop_sound(&l.sound);
+        audio::play_sound(&l.sound, params(false, volume));
+    }
+
+    /// Звук нажатия: у него своё место, другие эффекты его не вытесняют.
+    pub fn play_tap(&self, code: &str, volume: f32) {
+        if let (false, Some(l)) = (self.silent, self.map.get(code)) {
+            audio::stop_sound(&l.sound);
+            audio::play_sound(&l.sound, params(false, volume));
         }
     }
 
-    /// Запускает звук по кругу. Повторный вызов для уже играющего ничего не делает.
+    /// Включает звук по кругу. Повторный вызов ничего не меняет.
     pub fn start_loop(&mut self, code: &str, volume: f32) {
-        if self.looping.iter().any(|c| c == code) {
+        if self.silent || self.looping.iter().any(|c| c == code) {
             return;
         }
-        if let Some(s) = self.map.get(code) {
-            audio::play_sound(
-                s,
-                PlaySoundParams {
-                    looped: true,
-                    volume,
-                },
-            );
+        if let Some(l) = self.map.get(code) {
+            audio::play_sound(&l.sound, params(true, volume));
             self.looping.push(code.to_string());
         }
     }
 
-    /// Останавливает звук, запущенный по кругу.
+    /// Выключает звук, идущий по кругу.
     pub fn stop_loop(&mut self, code: &str) {
         if let Some(i) = self.looping.iter().position(|c| c == code) {
             self.looping.remove(i);
-            if let Some(s) = self.map.get(code) {
-                audio::stop_sound(s);
+            if let Some(l) = self.map.get(code) {
+                audio::stop_sound(&l.sound);
             }
         }
     }
 
-    /// Останавливает всё, что играет по кругу. Вызывается при сворачивании.
+    /// Выключает все звуки по кругу.
     pub fn stop_all_loops(&mut self) {
         for code in std::mem::take(&mut self.looping) {
-            if let Some(s) = self.map.get(&code) {
-                audio::stop_sound(s);
+            if let Some(l) = self.map.get(&code) {
+                audio::stop_sound(&l.sound);
             }
         }
+    }
+
+    /// Плавно меняет музыку: прежняя уходит, новая приходит. `None` убирает музыку.
+    pub fn set_music(&mut self, code: Option<&str>) {
+        self.music.wish(code);
+    }
+
+    /// Какая музыка ещё слышна.
+    pub fn music(&self) -> Option<&str> {
+        self.music.playing.as_ref().map(|(c, _)| c.as_str())
+    }
+
+    /// Ход времени: плавная смена музыки. На паузе не вызывается.
+    pub fn tick(&mut self, seconds: f32) {
+        self.now += seconds as f64;
+        for change in self.music.tick(seconds / FADE) {
+            let (Change::Start(code) | Change::Volume(code, _) | Change::Stop(code)) = &change;
+            let Some(l) = self.map.get(code) else {
+                continue;
+            };
+            match change {
+                Change::Start(_) => audio::play_sound(&l.sound, params(true, 0.0)),
+                Change::Volume(_, v) => audio::set_sound_volume(&l.sound, v * MUSIC_VOLUME),
+                Change::Stop(_) => audio::stop_sound(&l.sound),
+            }
+        }
+    }
+
+    /// Пауза: всё смолкает.
+    pub fn pause(&mut self) {
+        self.silent = true;
+        self.stop_all_loops();
+        for l in self.map.values() {
+            audio::stop_sound(&l.sound);
+        }
+        self.effects = Slots::default();
+        self.music.interrupted();
+    }
+
+    /// Возврат: музыка начинается заново и плавно.
+    pub fn resume(&mut self) {
+        self.silent = false;
+    }
+}
+
+/// Места коротких эффектов.
+#[derive(Default)]
+struct Slots {
+    /// Код и время, когда звук кончится; самый старый первый.
+    playing: Vec<(String, f64)>,
+}
+
+impl Slots {
+    /// Занимает место. Возвращает звук, который пришлось вытеснить.
+    fn start(&mut self, code: &str, now: f64, seconds: f32) -> Option<String> {
+        self.playing.retain(|(c, end)| *end > now && c != code);
+        let out = (self.playing.len() >= EFFECTS).then(|| self.playing.remove(0).0);
+        self.playing.push((code.to_string(), now + seconds as f64));
+        out
+    }
+}
+
+/// Плавная смена музыки. Только расчёт, без движка.
+#[derive(Default)]
+struct Fader {
+    /// Что звучит и на какой доле громкости.
+    playing: Option<(String, f32)>,
+    wanted: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Change {
+    Start(String),
+    Volume(String, f32),
+    Stop(String),
+}
+
+impl Fader {
+    fn wish(&mut self, code: Option<&str>) {
+        self.wanted = code.map(str::to_string);
+    }
+
+    fn forget(&mut self, code: &str) {
+        self.playing.take_if(|(c, _)| c == code);
+        self.wanted.take_if(|c| c == code);
+    }
+
+    /// Звук остановлен снаружи: при возврате нужная музыка начнётся с нуля.
+    fn interrupted(&mut self) {
+        self.playing = None;
+    }
+
+    fn tick(&mut self, part: f32) -> Vec<Change> {
+        let mut out = Vec::new();
+        match &mut self.playing {
+            Some((code, level)) => {
+                let up = self.wanted.as_ref() == Some(code);
+                let next = if up {
+                    (*level + part).min(1.0)
+                } else {
+                    *level - part
+                };
+                if next <= 0.0 {
+                    out.push(Change::Stop(code.clone()));
+                    self.playing = None;
+                } else if next != *level {
+                    *level = next;
+                    out.push(Change::Volume(code.clone(), next));
+                }
+            }
+            None => {
+                if let Some(code) = self.wanted.clone() {
+                    out.push(Change::Start(code.clone()));
+                    self.playing = Some((code, 0.0));
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fourth_effect_replaces_the_oldest_one() {
+        let mut s = Slots::default();
+        assert_eq!(s.start("a", 0.0, 2.0), None);
+        assert_eq!(s.start("b", 0.1, 2.0), None);
+        assert_eq!(s.start("c", 0.2, 2.0), None);
+        assert_eq!(s.start("d", 0.3, 2.0), Some("a".into()));
+    }
+
+    #[test]
+    fn finished_and_repeated_effects_free_their_place() {
+        let mut s = Slots::default();
+        s.start("a", 0.0, 1.0);
+        s.start("b", 0.0, 5.0);
+        s.start("b", 0.5, 5.0);
+        s.start("c", 0.6, 5.0);
+        assert_eq!(s.playing.len(), 3);
+        assert_eq!(s.start("d", 1.5, 5.0), None, "«a» уже кончился");
+    }
+
+    #[test]
+    fn music_goes_out_before_the_next_one_comes_in() {
+        let mut f = Fader::default();
+        f.wish(Some("a"));
+        assert_eq!(f.tick(0.5), [Change::Start("a".into())]);
+        assert_eq!(f.tick(0.5), [Change::Volume("a".into(), 0.5)]);
+        assert_eq!(f.tick(0.5), [Change::Volume("a".into(), 1.0)]);
+        assert_eq!(f.tick(0.5), []);
+        f.wish(Some("b"));
+        assert_eq!(f.tick(0.5), [Change::Volume("a".into(), 0.5)]);
+        assert_eq!(f.tick(0.5), [Change::Stop("a".into())]);
+        assert_eq!(f.tick(0.5), [Change::Start("b".into())]);
+    }
+
+    #[test]
+    fn music_returns_after_a_pause_and_forgets_a_removed_file() {
+        let mut f = Fader::default();
+        f.wish(Some("a"));
+        f.tick(1.0);
+        f.tick(1.0);
+        f.interrupted();
+        assert_eq!(f.tick(1.0), [Change::Start("a".into())]);
+        f.forget("a");
+        assert_eq!(f.tick(1.0), []);
     }
 }

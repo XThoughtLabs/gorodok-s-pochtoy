@@ -7,9 +7,11 @@ license.workspace = true
 
 [dependencies]
 contract = { path = "../contract" }
+gorodok-core = { path = "../core" }
 kit = { path = "../kit" }
 macroquad = { workspace = true }
-serde = { workspace = true }
+
+[dev-dependencies]
 serde_json = { workspace = true }
 
 # Сборка APK инструментом cargo-quad-apk. Это пробная сборка: у неё своё имя
@@ -19,7 +21,7 @@ serde_json = { workspace = true }
 # грузит библиотеку lib<последняя часть>.so.
 package_name = "io.github.xthoughtlabs.proba.gorodok"
 label = "Городок (проба)"
-version_code = 1
+version_code = 2
 android_version = 35
 target_sdk_version = 29
 min_sdk_version = 29

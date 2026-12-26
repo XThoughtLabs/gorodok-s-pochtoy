@@ -2,11 +2,12 @@
 //!
 //! Берёт нарезку героев и картинки городка из папки исходников и пишет в папку
 //! `assets` то, что читает игра: части героев в четверть размера, описания кукол с
-//! анимациями, фон площади, тележку без фона и список файлов по кодам.
+//! анимациями, картинки городка, фоны, утверждённые звуки и список файлов по кодам.
 //!
 //! Запуск: `podgotovka <папка исходников> <папка assets>`.
 //! Крупные исходники в репозиторий не кладутся, поэтому их папка задаётся при запуске.
 
+mod gorodok;
 mod kukla;
 mod pixels;
 
@@ -23,7 +24,7 @@ const HEROES: [&str; 7] = [
     "drakonchik",
     "lenivets",
 ];
-/// Во сколько раз уменьшаются части героев и тележка.
+/// Во сколько раз уменьшаются части героев.
 const SHRINK: u32 = 4;
 
 fn main() {
@@ -79,21 +80,7 @@ fn run(src: &Path, out: &Path) -> Result<(), String> {
     }
 
     make_dir(&out.join("fony"))?;
-    let fon = open_rgba(&src.join("fony").join("ploshchad-1376x768.png"))?;
-    save_png(&fon, &out.join("fony").join("ploshchad.png"))?;
-    manifest
-        .images
-        .insert("fon-ploshchad".into(), "fony/ploshchad.png".into());
-
-    make_dir(&out.join("gorodok"))?;
-    let cart = pixels::remove_magenta(&open_rgba(&src.join("gorodok").join("telezhka-2048.png"))?);
-    let (bx, by, bw, bh) = pixels::opaque_box(&cart).ok_or("тележка: пустая картинка")?;
-    let cut = image::imageops::crop_imm(&cart, bx, by, bw, bh).to_image();
-    let (small, _, _) = pixels::shrink(&cut, 0, 0, SHRINK);
-    save_png(&small, &out.join("gorodok").join("telezhka.png"))?;
-    manifest
-        .images
-        .insert("telezhka".into(), "gorodok/telezhka.png".into());
+    gorodok::run(src, out, &mut manifest)?;
 
     write_json(&out.join("manifest.json"), &manifest)?;
     println!("Готово: {}", out.display());

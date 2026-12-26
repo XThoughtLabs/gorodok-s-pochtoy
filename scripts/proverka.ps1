@@ -19,7 +19,7 @@ Step '2. Замечания компилятора (clippy)' { cargo clippy --wo
 Step '3. Тесты' { cargo test --workspace }
 
 Write-Host '== 4. Запретные файлы'
-$bad = git ls-files | Select-String -Pattern '\.(jks|keystore|p12|pem|key|apk|aab)$|(^|/)\.env|sostoyanie.*\.json$'
+$bad = git ls-files | Select-String -Pattern '\.(jks|keystore|p12|pem|key|apk|aab)$|(^|/)\.env|(sostoyanie|save-[ab]).*\.json$|zhurnal.*\.txt$'
 if ($bad) { Write-Host $bad; throw 'В репозитории лежат запретные файлы' }
 
 Write-Host 'Все проверки прошли.'

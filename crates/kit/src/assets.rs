@@ -1,7 +1,7 @@
 //! Доступ к файлам игры. На Windows это папка `assets` рядом с программой, на
 //! Android это содержимое APK.
 
-use macroquad::texture::{FilterMode, Image, Texture2D};
+use macroquad::texture::{FilterMode, Texture2D};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,6 +14,12 @@ pub struct Manifest {
     /// Код героя и путь к его `kukla.json` от папки `assets`.
     #[serde(default)]
     pub puppets: BTreeMap<String, String>,
+    /// Точки на картинках долями ширины и высоты: откуда идёт дым, где сидит птичка.
+    #[serde(default)]
+    pub points: BTreeMap<String, [f32; 2]>,
+    /// Код звука или музыки и его файл.
+    #[serde(default)]
+    pub sounds: BTreeMap<String, String>,
 }
 
 /// Полный путь к файлу игры для движка.
@@ -53,8 +59,11 @@ pub async fn load_manifest() -> Result<Manifest, String> {
 /// Читает картинку и делает из неё текстуру со сглаживанием.
 pub async fn load_texture(rel: &str) -> Result<Texture2D, String> {
     let bytes = load_bytes(rel).await?;
-    let image = Image::from_file_with_format(&bytes, None).map_err(|e| format!("{rel}: {e:?}"))?;
-    let texture = Texture2D::from_image(&image);
+    let image = image::load_from_memory(&bytes)
+        .map_err(|e| format!("{rel}: {e}"))?
+        .into_rgba8();
+    let size = |v: u32| u16::try_from(v).map_err(|_| format!("{rel}: слишком большая картинка"));
+    let texture = Texture2D::from_rgba8(size(image.width())?, size(image.height())?, &image);
     texture.set_filter(FilterMode::Linear);
     Ok(texture)
 }

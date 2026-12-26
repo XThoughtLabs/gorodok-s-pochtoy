@@ -1,0 +1,12 @@
+[package]
+# Имя не «core»: так называется стандартная библиотека Rust.
+name = "gorodok-core"
+description = "Ядро «Городка с почтой»: состояние игры, площадь, сохранение. Без движка"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+contract = { path = "../contract" }
+serde = { workspace = true }
+serde_json = { workspace = true }

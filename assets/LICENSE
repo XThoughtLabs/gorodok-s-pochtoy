@@ -1,29 +1,31 @@
-Картинки игры «Городок с почтой»
+Картинки, музыка и звуки игры «Городок с почтой»
 
 © 2026 XThoughtLabs. Все права сохранены.
 
-Эта папка содержит картинки игры: героев, фоны и предметы. На них НЕ действует
-лицензия Apache 2.0, под которой открыт код игры.
+Эта папка содержит картинки игры (героев, фоны и предметы), её музыку и звуки. На них
+НЕ действует лицензия Apache 2.0, под которой открыт код игры. Если у отдельного файла
+условия другие, они названы в папке licenses.
 
 Разрешено:
 - играть в игру;
 - передавать игру другим людям целиком.
 
 Без письменного разрешения правообладателя не разрешено:
-- использовать картинки отдельно от игры;
-- изменять картинки и делать из них новые;
-- включать картинки в другие игры, программы, сайты и товары.
+- использовать картинки, музыку и звуки отдельно от игры;
+- изменять их и делать из них новые;
+- включать их в другие игры, программы, сайты и товары.
 
 Файлы описаний рядом с картинками (kukla.json, manifest.json) относятся к картинкам
 и распространяются на тех же условиях.
 
 ---
 
-Artwork of the game "Gorodok s pochtoy" (Town with a Post Office)
+Artwork, music and sounds of the game "Gorodok s pochtoy" (Town with a Post Office)
 
 © 2026 XThoughtLabs. All rights reserved.
 
-The artwork in this folder is NOT covered by the Apache 2.0 licence of the code.
+The artwork, music and sounds in this folder are NOT covered by the Apache 2.0
+licence of the code. Files with other terms are listed in the licenses folder.
 You may play the game and pass the whole game on to others. You may not use,
-modify or redistribute the artwork separately from the game, or include it in
+modify or redistribute these files separately from the game, or include them in
 other works, without written permission of the copyright holder.

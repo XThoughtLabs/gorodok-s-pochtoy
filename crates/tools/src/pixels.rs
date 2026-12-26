@@ -1,4 +1,4 @@
-//! Работа с точками картинок: уменьшение, рамка, удаление пурпурного фона.
+//! Работа с точками картинок: уменьшение, рамка, вырезание, подгонка фона.
 
 use image::{Rgba, RgbaImage};
 
@@ -144,6 +144,95 @@ pub fn remove_magenta(img: &RgbaImage) -> RgbaImage {
     out
 }
 
+/// Оставляет только то, что внутри многоугольника; край сглаживается.
+pub fn keep_polygon(img: &RgbaImage, points: &[(f32, f32)]) -> RgbaImage {
+    const SUB: u32 = 4;
+    let inside = |x: f32, y: f32| {
+        let mut hit = false;
+        for (i, &(x1, y1)) in points.iter().enumerate() {
+            let (x2, y2) = points[(i + 1) % points.len()];
+            if (y1 > y) != (y2 > y) && x < x1 + (y - y1) / (y2 - y1) * (x2 - x1) {
+                hit = !hit;
+            }
+        }
+        hit
+    };
+    let mut out = img.clone();
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        if p.0[3] == 0 {
+            continue;
+        }
+        let mut n = 0;
+        for dy in 0..SUB {
+            for dx in 0..SUB {
+                let at = |v: u32, d: u32| v as f32 + (d as f32 + 0.5) / SUB as f32;
+                n += inside(at(x, dx), at(y, dy)) as u32;
+            }
+        }
+        p.0[3] = (p.0[3] as u32 * n / (SUB * SUB)) as u8;
+    }
+    out
+}
+
+/// Подгоняет фон площади под расстановку домов.
+///
+/// На картинке кольцо дороги занимает по высоте от 230 до 830 точек холста, а дома
+/// верхнего и нижнего ряда стоят ближе. Поэтому середина сжимается по высоте, а трава
+/// сверху и снизу растягивается; переходы плавные. Ширина не меняется.
+pub fn fit_square(img: &RgbaImage) -> RgbaImage {
+    /// Высота на холсте игры и высота того же места на картинке, обе от 1080.
+    const KNOTS: [(f32, f32); 4] = [(0.0, 0.0), (325.0, 230.0), (790.0, 830.0), (1080.0, 1080.0)];
+    let (w, h) = (1536u32, 864u32);
+    let mut out = RgbaImage::new(w, h);
+    let (sw, sh) = (img.width() as f32, img.height() as f32);
+    for y in 0..h {
+        let v = monotone(&KNOTS, (y as f32 + 0.5) * 1080.0 / h as f32) * sh / 1080.0 - 0.5;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) * sw / w as f32 - 0.5;
+            out.put_pixel(x, y, sample(img, u, v));
+        }
+    }
+    out
+}
+
+/// Плавная возрастающая кривая через точки (кубические отрезки Эрмита).
+fn monotone(knots: &[(f32, f32)], x: f32) -> f32 {
+    let slope = |i: usize| (knots[i + 1].1 - knots[i].1) / (knots[i + 1].0 - knots[i].0);
+    let last = knots.len() - 2;
+    let tangent = |i: usize| match i {
+        0 => slope(0),
+        i if i > last => slope(last),
+        // Среднее гармоническое не даёт кривой пойти вспять.
+        i => 2.0 / (1.0 / slope(i - 1) + 1.0 / slope(i)),
+    };
+    let i = (0..=last).rfind(|&i| x >= knots[i].0).unwrap_or(0);
+    let step = knots[i + 1].0 - knots[i].0;
+    let t = ((x - knots[i].0) / step).clamp(0.0, 1.0);
+    let (t2, t3) = (t * t, t * t * t);
+    knots[i].1 * (2.0 * t3 - 3.0 * t2 + 1.0)
+        + knots[i + 1].1 * (3.0 * t2 - 2.0 * t3)
+        + step * (tangent(i) * (t3 - 2.0 * t2 + t) + tangent(i + 1) * (t3 - t2))
+}
+
+/// Цвет непрозрачной картинки между точками.
+fn sample(img: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
+    let clamp = |v: f32, n: u32| (v.max(0.0) as u32).min(n - 1);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |dx: f32, dy: f32| {
+        img.get_pixel(clamp(x0 + dx, img.width()), clamp(y0 + dy, img.height()))
+            .0
+    };
+    let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
+    let mut out = [0u8; 4];
+    for (i, o) in out.iter_mut().enumerate() {
+        let top = a[i] as f32 * (1.0 - fx) + b[i] as f32 * fx;
+        let low = c[i] as f32 * (1.0 - fx) + d[i] as f32 * fx;
+        *o = (top * (1.0 - fy) + low * fy).round() as u8;
+    }
+    Rgba(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +281,28 @@ mod tests {
         let out = remove_magenta(&img);
         assert_eq!(out.get_pixel(0, 0).0[3], 0);
         assert_eq!(out.get_pixel(1, 0).0, [150, 100, 60, 255]);
+    }
+
+    #[test]
+    fn polygon_keeps_inside_and_drops_outside() {
+        let img = RgbaImage::from_pixel(20, 20, Rgba([9, 9, 9, 200]));
+        let cut = keep_polygon(&img, &[(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0)]);
+        assert_eq!(cut.get_pixel(10, 10).0[3], 200);
+        assert_eq!(cut.get_pixel(2, 10).0[3], 0);
+        assert_eq!(cut.get_pixel(17, 17).0[3], 0);
+    }
+
+    #[test]
+    fn square_curve_passes_through_knots_and_never_turns_back() {
+        let knots = [(0.0, 0.0), (320.0, 230.0), (790.0, 830.0), (1080.0, 1080.0)];
+        for (x, y) in knots {
+            assert!((monotone(&knots, x) - y).abs() < 0.01, "{x}");
+        }
+        let mut before = -1.0;
+        for x in 0..=1080 {
+            let y = monotone(&knots, x as f32);
+            assert!(y > before, "{x}");
+            before = y;
+        }
     }
 }
