@@ -13,11 +13,11 @@ mod art;
 mod files;
 mod journal;
 mod motion;
+mod title;
 mod view;
-#[expect(dead_code, reason = "подключает загрузка, следующая правка")]
 mod zastavka;
 
-use art::Town;
+use art::{Loading, Town};
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
@@ -35,6 +35,8 @@ use macroquad::miniquad;
 use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride};
+use std::time::{Duration, Instant};
+use title::Title;
 
 /// Цвет до загрузки картинок: заставка выходит из этой же темноты.
 const BACKDROP: Color = Color::new(24.0 / 255.0, 16.0 / 255.0, 44.0 / 255.0, 1.0);
@@ -46,6 +48,9 @@ const CURTAIN_SECONDS: f32 = 0.3;
 const _: () = assert!(kit::sound::FADE_OUT < CURTAIN_SECONDS);
 /// Звук нажатия, посчитанный программой.
 const TAP: &str = "kasanie";
+/// Сколько времени за один кадр заставки уходит на загрузку. На медленном планшете это
+/// всегда одна картинка, на компьютере несколько.
+const LOAD_BUDGET: Duration = Duration::from_millis(4);
 /// Строка состояния в журнал раз в столько шагов.
 const STATUS_EVERY_STEPS: u64 = 600;
 
@@ -76,7 +81,7 @@ async fn frame(paused: bool) {
     if !paused {
         miniquad::window::schedule_update();
     } else if cfg!(not(target_os = "android")) {
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(40));
     }
     next_frame().await;
 }
@@ -85,7 +90,7 @@ async fn frame(paused: bool) {
 async fn show_failure(title: &str, message: &str, seconds: Option<f64>) {
     macroquad::logging::error!("{}: {}", title, message);
     let mut painter = Painter::new();
-    let begin = std::time::Instant::now();
+    let begin = Instant::now();
     while seconds.is_none_or(|s| begin.elapsed().as_secs_f64() < s) {
         clear_background(Color::new(0.35, 0.1, 0.1, 1.0));
         painter.begin();
@@ -103,32 +108,22 @@ async fn show_failure(title: &str, message: &str, seconds: Option<f64>) {
     }
 }
 
-/// Кадр загрузки: полоска точек, которая заполняется.
-async fn show_progress(painter: &mut Painter, part: f32) {
-    clear_background(BACKDROP);
-    painter.begin();
-    for i in 0..10 {
-        let ready = part * 10.0 >= i as f32;
-        let r = if ready { 26.0 } else { 14.0 };
-        let color = Color::new(1.0, 0.97, 0.85, if ready { 1.0 } else { 0.5 });
-        painter.spot(690.0 + 60.0 * i as f32, 540.0, r, r, color);
-    }
-    frame(false).await;
+/// Без этого файла играть нельзя: причина остаётся на экране и в журнале.
+async fn loading_failed(journal: &mut Journal, message: &str) {
+    journal.line(&format!("zagruzka NE UDALAS: {message}"));
+    journal.flush();
+    show_failure("Zagruzka ne udalas", message, None).await;
 }
 
-async fn load_town(manifest: &Manifest, painter: &mut Painter) -> Result<Town, String> {
-    let mut failed = String::new();
-    // Не загрузилась площадь: пробуем ещё один раз.
-    for _ in 0..2 {
-        match Town::load(manifest, async |p| show_progress(painter, p).await).await {
-            Ok(t) => return Ok(t),
-            Err(e) => {
-                macroquad::logging::error!("zagruzka: {}", e);
-                failed = e;
-            }
+/// Пробует загрузить ещё один раз, если первый не удался.
+async fn twice<T>(mut load: impl AsyncFnMut() -> Result<T, String>) -> Result<T, String> {
+    match load().await {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            macroquad::logging::error!("zagruzka: {}", e);
+            load().await
         }
     }
-    Err(failed)
 }
 
 /// Добавляет звук из файлов игры. Без звука игра идёт дальше.
@@ -204,6 +199,8 @@ struct Shell {
     game: Game,
     manifest: Manifest,
     town: Town,
+    /// Заставка, пока она открыта.
+    title: Option<Title>,
     /// Фон открытой комнаты.
     room: Option<Texture2D>,
     /// Что сейчас нарисовано. От сцены ядра отстаёт на время занавеса.
@@ -234,7 +231,11 @@ fn live_targets(curtain: &Curtain, game: &Game) -> Vec<Target> {
 
 impl Shell {
     fn targets(&self) -> Vec<Target> {
-        live_targets(&self.curtain, &self.game)
+        match &self.title {
+            // Кнопка «играть» ещё не выросла.
+            Some(t) if !t.button_shown() => Vec::new(),
+            _ => live_targets(&self.curtain, &self.game),
+        }
     }
 
     /// Передаёт событие ядру и выполняет его команды.
@@ -247,9 +248,14 @@ impl Shell {
         }
     }
 
+    /// Начало игры. Заставка уже на экране, поэтому её сцена открывается без занавеса, а
+    /// музыку она включает сама, точно в долю.
     fn begin(&mut self) {
         for command in self.game.begin() {
-            self.run(command);
+            if let Command::OpenScene { op, scene } = command {
+                self.journal.line(&format!("scena {scene:?}: Done"));
+                self.tell(Input::Finished(op, OpResult::Done));
+            }
         }
     }
 
@@ -257,7 +263,12 @@ impl Shell {
     fn run(&mut self, command: Command) -> Option<Input> {
         match command {
             Command::Sound(code) => self.sounds.play(code, 0.9),
-            Command::Music(code) => self.sounds.set_music(code),
+            // Песенку заставка включает сама, точно в долю.
+            Command::Music(Some(content::MUSIC_TITLE)) if self.title.is_some() => {}
+            Command::Music(code) => {
+                self.sounds.fade_intro();
+                self.sounds.set_music(code);
+            }
             Command::React(who) => self.reactions.start(who, self.now),
             Command::Move { op, path } => {
                 self.ride = Some(Ride::new(op, self.game.cart(), path));
@@ -273,7 +284,7 @@ impl Shell {
                 };
             }
             Command::Save { op, snapshot } => {
-                let begin = std::time::Instant::now();
+                let begin = Instant::now();
                 let result = self.store.write(&snapshot);
                 let took = begin.elapsed().as_millis();
                 self.save_failed = result.is_err();
@@ -295,10 +306,19 @@ impl Shell {
 
     /// Сцена за закрытым занавесом: прежнее убирается из памяти, новое грузится.
     async fn load(&mut self, op: Op, scene: Scene) {
-        let begin = std::time::Instant::now();
+        let begin = Instant::now();
         self.room = None;
+        self.title = None;
+        self.sounds.remove(content::MUSIC_INTRO);
         let (keep, result) = match scene {
-            Scene::Title => (content::MUSIC_TITLE, Ok(None)),
+            Scene::Title => (
+                content::MUSIC_TITLE,
+                Title::load(&self.manifest).await.map(|mut t| {
+                    t.finish();
+                    self.title = Some(t);
+                    None
+                }),
+            ),
             Scene::Square => (content::MUSIC_SQUARE, Ok(None)),
             Scene::House(r) => (r.music(), art::load_room(&self.manifest, r).await.map(Some)),
         };
@@ -377,6 +397,16 @@ impl Shell {
         }
     }
 
+    /// Ход заставки. Время настоящее, не обрезанное: иначе движения отстанут от музыки.
+    fn title_tick(&mut self, seconds: f64) {
+        if let Some(t) = &mut self.title {
+            let ready = title::cast(&self.town).ready();
+            if let Some(at) = t.tick(seconds, ready, true, &mut self.sounds) {
+                self.journal.line(&song_line(at));
+            }
+        }
+    }
+
     fn draw(&self, painter: &mut Painter, alpha: f32) {
         clear_background(BACKDROP);
         let moment = view::Moment {
@@ -391,7 +421,12 @@ impl Shell {
         };
         match (self.shown, &self.room) {
             (Scene::House(r), Some(back)) => view::room(painter, &self.town, back, r, &moment),
-            (Scene::Title, _) => view::title(painter, &self.town, &moment),
+            (Scene::Title, _) => {
+                if let Some(t) = &self.title {
+                    let pressed = self.pressed == Some(town::PLAY);
+                    t.draw(painter, &title::cast(&self.town), pressed);
+                }
+            }
             _ => {
                 view::square(painter, &self.town, &moment);
                 if let Some(r) = &self.ripple {
@@ -463,6 +498,93 @@ fn describe(raw: &RawInput, at: Option<(f32, f32)>, outcome: Outcome, step: u64)
     format!("kasanie shag {step} {what}{place} {outcome:?}")
 }
 
+fn song_line(at: f64) -> String {
+    format!("pesnya cherez {at:.3} s posle nachala")
+}
+
+/// Начало заставки. Она идёт, а площадь тем временем загружается по одной картинке.
+/// Нажимать ещё нечего. Возвращает площадь и время последнего кадра: заставка
+/// продолжается с него без скачка.
+async fn opening(
+    title: &mut Title,
+    mut loading: Loading,
+    manifest: &Manifest,
+    painter: &mut Painter,
+    input: &mut kit::input::Input,
+    sounds: &mut Sounds,
+    journal: &mut Journal,
+) -> Result<(Town, Instant), String> {
+    let begin = Instant::now();
+    let mut effects = content::effects().into_iter();
+    let mut failed = false;
+    let mut paused = false;
+    let mut longest = 0.0f64;
+    title.start(sounds);
+    let mut last_frame = Instant::now();
+    loop {
+        let now = Instant::now();
+        let seconds = now.duration_since(last_frame).as_secs_f64();
+        last_frame = now;
+        let was_paused = paused;
+        for raw in input.poll() {
+            match raw {
+                RawInput::Paused if !paused => {
+                    paused = true;
+                    sounds.pause();
+                    journal.line("pauza vo vremya zagruzki");
+                }
+                RawInput::Resumed if paused => {
+                    paused = false;
+                    sounds.resume();
+                    title.resumed();
+                    journal.line("vozvrat");
+                }
+                _ => {}
+            }
+        }
+        // Время паузы в заставку не идёт.
+        if !paused && !was_paused {
+            longest = longest.max(seconds);
+            let ready = title::partial_cast(&loading).ready();
+            if let Some(at) = title.tick(seconds, ready, false, sounds) {
+                journal.line(&song_line(at));
+            }
+            sounds.tick(seconds.min(0.05) as f32);
+        }
+        painter.begin();
+        clear_background(BACKDROP);
+        title.draw(painter, &title::partial_cast(&loading), false);
+        painter.bars();
+        frame(paused).await;
+        if paused {
+            continue;
+        }
+        let work = Instant::now();
+        while work.elapsed() < LOAD_BUDGET {
+            match loading.step(manifest).await {
+                Ok(true) => failed = false,
+                Ok(false) => match effects.next() {
+                    Some(code) => add_sound(sounds, manifest, code, journal).await,
+                    None => {
+                        journal.line(&format!(
+                            "zagruzka {} ms, samyy dolgiy kadr {:.0} ms",
+                            begin.elapsed().as_millis(),
+                            longest * 1000.0
+                        ));
+                        return loading.finish(manifest).map(|t| (t, last_frame));
+                    }
+                },
+                // Каждая картинка пробуется два раза.
+                Err(e) if failed => return Err(e),
+                Err(e) => {
+                    failed = true;
+                    journal.line(&format!("zagruzka: {e}"));
+                }
+            }
+        }
+    }
+}
+
 #[macroquad::main(conf)]
 async fn main() {
     // Первый кадр до загрузки, чтобы окно не стояло белым.
@@ -487,27 +609,48 @@ async fn main() {
     ));
     journal.flush();
 
-    let begin = std::time::Instant::now();
+    let begin = Instant::now();
     let mut painter = Painter::new();
     let manifest = match assets::load_manifest().await {
         Ok(m) => m,
-        Err(e) => return show_failure("Zagruzka ne udalas", &e, None).await,
-    };
-    let town = match load_town(&manifest, &mut painter).await {
-        Ok(t) => t,
-        Err(e) => return show_failure("Zagruzka ne udalas", &e, None).await,
+        Err(e) => return loading_failed(&mut journal, &e).await,
     };
     let mut sounds = Sounds::new();
     sounds.add_generated(TAP, &wav::tap()).await;
-    for code in content::effects() {
+    for code in [content::MUSIC_INTRO, content::MUSIC_TITLE] {
         add_sound(&mut sounds, &manifest, code, &mut journal).await;
     }
-    journal.line(&format!("zagruzka {} ms", begin.elapsed().as_millis()));
+    let ready = twice(async || {
+        let pigeon = art::load_pigeon(&manifest).await?;
+        Ok((Title::load(&manifest).await?, pigeon))
+    });
+    let (mut title, pigeon) = match ready.await {
+        Ok(r) => r,
+        Err(e) => return loading_failed(&mut journal, &e).await,
+    };
+    journal.line(&format!(
+        "zastavka gotova cherez {} ms",
+        begin.elapsed().as_millis()
+    ));
+    let opened = opening(
+        &mut title,
+        Loading::new(pigeon),
+        &manifest,
+        &mut painter,
+        &mut input,
+        &mut sounds,
+        &mut journal,
+    );
+    let (town, mut last_frame) = match opened.await {
+        Ok(t) => t,
+        Err(e) => return loading_failed(&mut journal, &e).await,
+    };
 
     let mut shell = Shell {
         game: Game::new(snapshot),
         manifest,
         town,
+        title: Some(title),
         room: None,
         shown: Scene::Title,
         curtain: Curtain::Open,
@@ -523,8 +666,6 @@ async fn main() {
         taps: 0,
         rooms_opened: 0,
     };
-    // Занавес закрыт с самого начала и открывается уже над заставкой.
-    shell.curtain = Curtain::Opening { part: 0.0 };
     shell.begin();
 
     let mut gestures = Gestures::new();
@@ -533,14 +674,12 @@ async fn main() {
     let mut paused = false;
     let mut show_status = false;
     let mut last_status = 0u64;
-    // Свои монотонные часы: системные могут быть переведены.
-    let mut last_frame = std::time::Instant::now();
-
     // Закрытие окна сначала сохраняет игру.
     macroquad::input::prevent_quit();
 
     loop {
-        let now = std::time::Instant::now();
+        // Свои монотонные часы: системные могут быть переведены.
+        let now = Instant::now();
         let frame_seconds = now.duration_since(last_frame).as_secs_f64();
         last_frame = now;
 
@@ -561,6 +700,9 @@ async fn main() {
                         paused = false;
                         resumed = true;
                         shell.sounds.resume();
+                        if let Some(t) = &mut shell.title {
+                            t.resumed();
+                        }
                         shell.journal.line("vozvrat");
                         shell.tell(Input::Resume);
                     }
@@ -568,6 +710,9 @@ async fn main() {
                 }
                 _ if paused => continue,
                 _ => {}
+            }
+            if let (RawInput::Down { .. }, Some(t)) = (&raw, &mut shell.title) {
+                t.touched();
             }
             let step = clock.next_step();
             let at = match raw {
@@ -606,6 +751,7 @@ async fn main() {
             }
             // Длинный кадр загрузки не должен проглотить занавес целиком.
             let seconds = frame_seconds.min(0.05) as f32;
+            shell.title_tick(frame_seconds);
             shell.sounds.tick(seconds);
             shell.curtain.tick(seconds);
         }
@@ -637,7 +783,7 @@ async fn main() {
         if let Curtain::Closed { op, scene } = shell.curtain {
             shell.load(op, scene).await;
             // Время загрузки в игру не идёт.
-            last_frame = std::time::Instant::now();
+            last_frame = Instant::now();
         }
     }
 }
@@ -709,7 +855,8 @@ mod asset_tests {
         let music = super::all_music()
             .into_iter()
             .filter(|&c| c != Resident::Lenivets.music());
-        for code in content::effects().into_iter().chain(music) {
+        let all = content::effects().into_iter().chain(music);
+        for code in all.chain([content::MUSIC_INTRO]) {
             let file = m
                 .sounds
                 .get(code)

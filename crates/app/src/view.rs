@@ -382,34 +382,6 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
     }
 }
 
-/// Заставка: площадь под лёгкой дымкой, название, кнопка и голубь, который машет.
-pub fn title(painter: &mut Painter, art: &Town, m: &Moment) {
-    square(painter, art, m);
-    painter.cover(Color::new(0.99, 0.93, 0.74, 0.38));
-    let (w, h) = (1080.0, height(&art.name, 1080.0));
-    painter.image(&art.name, 960.0 - w / 2.0, 150.0, w, h, WHITE);
-    let (cx, cy, r) = town::PLAY_BUTTON;
-    // Кнопка тихо дышит, под пальцем уменьшается.
-    let scale = if m.pressed == Some(town::PLAY) {
-        0.93
-    } else {
-        1.0 + 0.025 * (m.now * 2.4).sin()
-    };
-    // На картинке вокруг круга радиусом 150 есть место под тень: всего 180.
-    let half = r as f32 * 1.2 * scale;
-    painter.image(
-        &art.play,
-        cx as f32 - half,
-        cy as f32 - half,
-        2.0 * half,
-        2.0 * half,
-        WHITE,
-    );
-    let mut pen = Pen { painter, art, m };
-    pen.shadow(500.0, 1000.0, 130.0);
-    pen.puppet(&art.pigeon, anim::WAVE, m.now, 500.0, 1005.0, 480.0, false);
-}
-
 /// Комната жителя: фон, дверь на площадь, хозяин.
 pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m: &Moment) {
     painter.image(back, 0.0, 0.0, CANVAS_W as f32, CANVAS_H as f32, WHITE);

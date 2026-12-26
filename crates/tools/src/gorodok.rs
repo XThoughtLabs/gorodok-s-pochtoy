@@ -22,14 +22,13 @@ const HOUSES: [(&str, &str); 7] = [
 ];
 
 /// Предметы площади: код, путь внутри `gorodok`, во сколько раз уменьшить.
-const THINGS: [(&str, &str, u32); 7] = [
+const THINGS: [(&str, &str, u32); 6] = [
     ("ugol", "vyrezano/ugol-ugut.png", 3),
     ("taburetka", "vyrezano/taburetka.png", 6),
     ("tablichka", "tablichka-ugut-1024.png", 6),
     ("klumba", "vyrezano/klumba.png", 3),
     ("skameyka", "vyrezano/skameyka.png", 3),
     ("fonar", "vyrezano/fonar.png", 2),
-    ("nazvanie", "zastavka/nazvanie.png", 2),
 ];
 
 /// Фоны домов: код и имя файла в папке `fony`.
@@ -192,8 +191,6 @@ pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String
         let img = open_rgba(&town.join(file))?;
         put.picture(code, &Cut::by_opaque(&img, code)?.of(&img), k)?;
     }
-    let button = open_rgba(&town.join("zastavka/knopka-igrat.png"))?;
-    put.picture("knopka-igrat", &button, 2)?;
 
     // Кадры фонтана обрезаются одной рамкой, иначе он прыгал бы на месте.
     let frames = (1..=8)

@@ -3,8 +3,9 @@
 
 use gorodok_core::content::Resident;
 use kit::assets::{self, Manifest};
-use kit::gfx::PuppetSprite;
+use kit::gfx::{PuppetLoading, PuppetSprite};
 use macroquad::texture::Texture2D;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Кадров в картинке фонтана.
 pub const FOUNTAIN_FRAMES: usize = 8;
@@ -47,8 +48,6 @@ pub struct Town {
     pub bench: Texture2D,
     pub lamp: Texture2D,
     pub door: Texture2D,
-    pub name: Texture2D,
-    pub play: Texture2D,
     pub pigeon: PuppetSprite,
     pub residents: Vec<PuppetSprite>,
 }
@@ -62,33 +61,31 @@ pub fn room_code(r: Resident) -> String {
     format!("fon-{}", r.code())
 }
 
-/// Коды всех картинок площади: по ним проверяется список файлов.
-#[cfg(test)]
+/// Коды всех картинок площади: сначала дома, они нужны уже заставке.
 pub fn town_codes() -> Vec<String> {
-    let mut codes: Vec<String> = [
-        "fon-ploshchad",
-        "pochta",
-        "derevo",
-        "ptichka",
-        "kolokol-rama",
-        "kolokol-tolko-kolokol",
-        "kolokol-veryovka-speredi",
-        "telezhka",
-        "telezhka-pered",
-        "ugol",
-        "taburetka",
-        "tablichka",
-        "klumba",
-        "skameyka",
-        "fonar",
-        "dver",
-        "nazvanie",
-        "knopka-igrat",
-    ]
-    .map(str::to_string)
-    .to_vec();
-    codes.extend(Resident::ALL.map(house_code));
+    let mut codes = Resident::ALL.map(house_code).to_vec();
     codes.extend((1..=FOUNTAIN_FRAMES).map(|i| format!("fontan-{i}")));
+    codes.extend(
+        [
+            "fon-ploshchad",
+            "pochta",
+            "derevo",
+            "ptichka",
+            "kolokol-rama",
+            "kolokol-tolko-kolokol",
+            "kolokol-veryovka-speredi",
+            "telezhka",
+            "telezhka-pered",
+            "ugol",
+            "taburetka",
+            "tablichka",
+            "klumba",
+            "skameyka",
+            "fonar",
+            "dver",
+        ]
+        .map(str::to_string),
+    );
     codes
 }
 
@@ -100,7 +97,8 @@ fn path<'a>(manifest: &'a Manifest, code: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("manifest: net kartinki {code}"))
 }
 
-async fn image(manifest: &Manifest, code: &str) -> Result<Texture2D, String> {
+/// Загружает картинку по коду.
+pub async fn image(manifest: &Manifest, code: &str) -> Result<Texture2D, String> {
     assets::load_texture(path(manifest, code)?).await
 }
 
@@ -112,16 +110,35 @@ fn point(manifest: &Manifest, name: &str) -> Result<[f32; 2], String> {
         .ok_or_else(|| format!("manifest: net tochki {name}"))
 }
 
-async fn hero(manifest: &Manifest, code: &str, need: &[&str]) -> Result<PuppetSprite, String> {
+/// Начинает загрузку героя: `None` это голубь.
+async fn hero(manifest: &Manifest, who: Option<Resident>) -> Result<PuppetLoading, String> {
+    let code = who.map_or("golub", Resident::code);
     let file = manifest
         .puppets
         .get(code)
         .ok_or_else(|| format!("manifest: net geroya {code}"))?;
-    let sprite = PuppetSprite::load(file).await?;
-    match need.iter().find(|a| !sprite.puppet.has_animation(a)) {
-        Some(a) => Err(format!("{code}: net dvizheniya {a}")),
+    PuppetLoading::start(file).await
+}
+
+/// Проверяет, что у героя есть все движения.
+fn complete(sprite: PuppetSprite, who: Option<Resident>) -> Result<PuppetSprite, String> {
+    let missing = needed_animations(who)
+        .iter()
+        .find(|a| !sprite.puppet.has_animation(a));
+    match missing {
+        Some(a) => {
+            let code = who.map_or("golub", Resident::code);
+            Err(format!("{code}: net dvizheniya {a}"))
+        }
         None => Ok(sprite),
     }
+}
+
+/// Голубь: он на экране с первого кадра заставки.
+pub async fn load_pigeon(manifest: &Manifest) -> Result<PuppetSprite, String> {
+    let mut loading = hero(manifest, None).await?;
+    while !loading.next().await? {}
+    complete(loading.finish(), None)
 }
 
 /// Движения, без которых житель на площадь не выйдет.
@@ -133,62 +150,115 @@ pub fn needed_animations(r: Option<Resident>) -> &'static [&'static str] {
     }
 }
 
-impl Town {
-    /// Загружает площадь и героев. `progress` получает долю от 0 до 1 и рисует кадр.
-    pub async fn load(
-        manifest: &Manifest,
-        mut progress: impl AsyncFnMut(f32),
-    ) -> Result<Town, String> {
-        let m = manifest;
-        let ground = image(m, "fon-ploshchad").await?;
-        progress(0.1).await;
-        let mut houses = Vec::new();
-        let mut smoke = Vec::new();
-        for r in Resident::ALL {
-            let code = house_code(r);
-            houses.push(image(m, &code).await?);
-            smoke.push(m.points.get(&format!("{code}/dym")).copied());
+enum Job {
+    Picture(String),
+    Hero(Resident),
+}
+
+/// Загрузка площади по одной картинке за раз, пока идёт заставка.
+pub struct Loading {
+    jobs: VecDeque<Job>,
+    pictures: BTreeMap<String, Texture2D>,
+    /// Житель, у которого загружены ещё не все части.
+    hero: Option<PuppetLoading>,
+    residents: Vec<PuppetSprite>,
+    pub pigeon: PuppetSprite,
+}
+
+impl Loading {
+    /// Порядок загрузки: дом и его житель, по порядку выхода в заставке, потом остальное.
+    pub fn new(pigeon: PuppetSprite) -> Loading {
+        let mut codes = town_codes();
+        let rest = codes.split_off(Resident::ALL.len());
+        let mut jobs = VecDeque::new();
+        for (house, r) in codes.into_iter().zip(Resident::ALL) {
+            jobs.push_back(Job::Picture(house));
+            jobs.push_back(Job::Hero(r));
         }
-        progress(0.25).await;
-        let mut fountain = Vec::new();
-        for i in 1..=FOUNTAIN_FRAMES {
-            fountain.push(image(m, &format!("fontan-{i}")).await?);
+        jobs.extend(rest.into_iter().map(Job::Picture));
+        Loading {
+            jobs,
+            pictures: BTreeMap::new(),
+            hero: None,
+            residents: Vec::new(),
+            pigeon,
         }
-        let bell = Bell {
-            frame: image(m, "kolokol-rama").await?,
-            bell: image(m, "kolokol-tolko-kolokol").await?,
-            rope: image(m, "kolokol-veryovka-speredi").await?,
-            axis: point(m, "kolokol/os")?,
+    }
+
+    /// Загружает одну картинку. Возвращает `false`, когда загружать больше нечего. После
+    /// ошибки можно позвать ещё раз: загрузка продолжится с того же места.
+    pub async fn step(&mut self, manifest: &Manifest) -> Result<bool, String> {
+        match self.jobs.front() {
+            None => return Ok(false),
+            Some(Job::Picture(code)) => {
+                let picture = image(manifest, code).await?;
+                self.pictures.insert(code.clone(), picture);
+            }
+            Some(&Job::Hero(r)) => {
+                let mut loading = match self.hero.take() {
+                    Some(l) => l,
+                    None => hero(manifest, Some(r)).await?,
+                };
+                let part = loading.next().await;
+                if part != Ok(true) {
+                    self.hero = Some(loading);
+                    return part.map(|_| true);
+                }
+                self.residents.push(complete(loading.finish(), Some(r))?);
+            }
+        }
+        self.jobs.pop_front();
+        Ok(true)
+    }
+
+    /// Дом и его житель, если загружены оба.
+    pub fn home(&self, i: usize) -> Option<(&Texture2D, &PuppetSprite)> {
+        let house = self.pictures.get(&house_code(*Resident::ALL.get(i)?))?;
+        Some((house, self.residents.get(i)?))
+    }
+
+    /// Собирает площадь, когда загружено всё.
+    pub fn finish(mut self, manifest: &Manifest) -> Result<Town, String> {
+        let mut take = |code: &str| {
+            self.pictures
+                .remove(code)
+                .ok_or_else(|| format!("ne zagruzhena {code}"))
         };
-        progress(0.4).await;
-        let mut residents = Vec::new();
-        for (i, r) in Resident::ALL.into_iter().enumerate() {
-            residents.push(hero(m, r.code(), needed_animations(Some(r))).await?);
-            progress(0.45 + 0.08 * i as f32).await;
-        }
+        let codes = Resident::ALL.map(house_code);
+        let houses = codes.iter().map(|c| take(c)).collect::<Result<_, _>>()?;
+        let smoke = codes
+            .iter()
+            .map(|c| manifest.points.get(&format!("{c}/dym")).copied())
+            .collect();
+        let fountain = (1..=FOUNTAIN_FRAMES)
+            .map(|i| take(&format!("fontan-{i}")))
+            .collect::<Result<_, _>>()?;
         Ok(Town {
-            ground,
+            ground: take("fon-ploshchad")?,
             houses,
             smoke,
-            post: image(m, "pochta").await?,
+            post: take("pochta")?,
             fountain,
-            tree: image(m, "derevo").await?,
-            bird: image(m, "ptichka").await?,
-            perch: point(m, "derevo/ptichka")?,
-            bell,
-            cart: image(m, "telezhka").await?,
-            cart_front: image(m, "telezhka-pered").await?,
-            corner: image(m, "ugol").await?,
-            stool: image(m, "taburetka").await?,
-            sign: image(m, "tablichka").await?,
-            flowers: image(m, "klumba").await?,
-            bench: image(m, "skameyka").await?,
-            lamp: image(m, "fonar").await?,
-            door: image(m, "dver").await?,
-            name: image(m, "nazvanie").await?,
-            play: image(m, "knopka-igrat").await?,
-            pigeon: hero(m, "golub", needed_animations(None)).await?,
-            residents,
+            tree: take("derevo")?,
+            bird: take("ptichka")?,
+            perch: point(manifest, "derevo/ptichka")?,
+            bell: Bell {
+                frame: take("kolokol-rama")?,
+                bell: take("kolokol-tolko-kolokol")?,
+                rope: take("kolokol-veryovka-speredi")?,
+                axis: point(manifest, "kolokol/os")?,
+            },
+            cart: take("telezhka")?,
+            cart_front: take("telezhka-pered")?,
+            corner: take("ugol")?,
+            stool: take("taburetka")?,
+            sign: take("tablichka")?,
+            flowers: take("klumba")?,
+            bench: take("skameyka")?,
+            lamp: take("fonar")?,
+            door: take("dver")?,
+            pigeon: self.pigeon,
+            residents: self.residents,
         })
     }
 }

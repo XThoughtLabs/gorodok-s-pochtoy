@@ -70,6 +70,8 @@ impl Resident {
     }
 }
 
+/// Мелодия начала: идёт один раз, песенка заставки вступает поверх её хвоста.
+pub const MUSIC_INTRO: &str = "muz-nachalo";
 pub const MUSIC_TITLE: &str = "muz-zastavka";
 pub const MUSIC_SQUARE: &str = "muz-ploshchad";
 pub const PIGEON_NOTE: &str = "nota-golub-fleyta";

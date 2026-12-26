@@ -36,9 +36,28 @@ pub struct Sounds {
     looping: Vec<String>,
     effects: Slots,
     music: Fader,
+    intro: Option<Intro>,
     /// Секунды активного времени.
     now: f64,
     silent: bool,
+}
+
+/// Вступление, которое звучит один раз.
+struct Intro {
+    code: String,
+    /// Доля громкости.
+    level: f32,
+    leaving: bool,
+}
+
+impl Intro {
+    /// Новая доля громкости, если она изменилась. Ноль значит, что вступление ушло.
+    fn tick(&mut self, fall: f32) -> Option<f32> {
+        self.leaving.then(|| {
+            self.level = (self.level - fall).max(0.0);
+            self.level
+        })
+    }
 }
 
 fn params(looped: bool, volume: f32) -> PlaySoundParams {
@@ -88,6 +107,7 @@ impl Sounds {
         }
         self.looping.retain(|c| c != code);
         self.music.forget(code);
+        self.intro.take_if(|i| i.code == code);
     }
 
     /// Есть ли такой звук.
@@ -154,6 +174,42 @@ impl Sounds {
         self.music.wish(code);
     }
 
+    /// Включает музыку сразу на полной громкости: она вступает точно в долю.
+    pub fn start_music(&mut self, code: &str) {
+        self.music.wish(Some(code));
+        // На паузе только запоминаем: при возврате музыка начнётся сама.
+        if self.silent || self.music() == Some(code) {
+            return;
+        }
+        let before = self.music.at_once(code);
+        if let Some(l) = before.and_then(|c| self.map.get(&c)) {
+            audio::stop_sound(&l.sound);
+        }
+        if let Some(l) = self.map.get(code) {
+            audio::play_sound(&l.sound, params(true, MUSIC_VOLUME));
+        }
+    }
+
+    /// Проигрывает вступление один раз с громкостью музыки. Музыка может начаться поверх
+    /// его последних нот.
+    pub fn play_intro(&mut self, code: &str) {
+        if let (false, Some(l)) = (self.silent, self.map.get(code)) {
+            audio::play_sound(&l.sound, params(false, MUSIC_VOLUME));
+            self.intro = Some(Intro {
+                code: code.to_string(),
+                level: 1.0,
+                leaving: false,
+            });
+        }
+    }
+
+    /// Вступление плавно уходит.
+    pub fn fade_intro(&mut self) {
+        if let Some(i) = &mut self.intro {
+            i.leaving = true;
+        }
+    }
+
     /// Какая музыка ещё слышна.
     pub fn music(&self) -> Option<&str> {
         self.music.playing.as_ref().map(|(c, _)| c.as_str())
@@ -162,6 +218,16 @@ impl Sounds {
     /// Ход времени: плавная смена музыки. На паузе не вызывается.
     pub fn tick(&mut self, seconds: f32) {
         self.now += seconds as f64;
+        if let Some(i) = &mut self.intro {
+            let level = i.tick(seconds / FADE_OUT);
+            if let (Some(level), Some(l)) = (level, self.map.get(&i.code)) {
+                audio::set_sound_volume(&l.sound, level * MUSIC_VOLUME);
+                if level == 0.0 {
+                    audio::stop_sound(&l.sound);
+                    self.intro = None;
+                }
+            }
+        }
         for change in self.music.tick(seconds / FADE_IN, seconds / FADE_OUT) {
             let (Change::Start(code) | Change::Volume(code, _) | Change::Stop(code)) = &change;
             let Some(l) = self.map.get(code) else {
@@ -183,6 +249,7 @@ impl Sounds {
             audio::stop_sound(&l.sound);
         }
         self.effects = Slots::default();
+        self.intro = None;
         self.music.interrupted();
     }
 
@@ -227,6 +294,11 @@ enum Change {
 impl Fader {
     fn wish(&mut self, code: Option<&str>) {
         self.wanted = code.map(str::to_string);
+    }
+
+    /// Музыка включена сразу, без плавного прихода. Возвращает прежнюю.
+    fn at_once(&mut self, code: &str) -> Option<String> {
+        self.playing.replace((code.to_string(), 1.0)).map(|p| p.0)
     }
 
     fn forget(&mut self, code: &str) {
@@ -305,6 +377,30 @@ mod tests {
         assert_eq!(f.tick(0.5, 0.5), [Change::Volume("a".into(), 0.5)]);
         assert_eq!(f.tick(0.5, 0.5), [Change::Stop("a".into())]);
         assert_eq!(f.tick(0.5, 0.5), [Change::Start("b".into())]);
+    }
+
+    #[test]
+    fn music_started_at_once_is_loud_and_leaves_smoothly() {
+        let mut f = Fader::default();
+        f.wish(Some("a"));
+        assert_eq!(f.at_once("a"), None);
+        assert_eq!(f.tick(0.5, 0.5), [], "второй раз не начинается");
+        f.wish(None);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Volume("a".into(), 0.5)]);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Stop("a".into())]);
+    }
+
+    #[test]
+    fn intro_plays_untouched_until_it_is_asked_to_leave() {
+        let mut i = Intro {
+            code: "a".into(),
+            level: 1.0,
+            leaving: false,
+        };
+        assert_eq!(i.tick(0.75), None);
+        i.leaving = true;
+        assert_eq!(i.tick(0.75), Some(0.25));
+        assert_eq!(i.tick(0.75), Some(0.0));
     }
 
     #[test]

@@ -26,16 +26,46 @@ pub struct PuppetSprite {
 impl PuppetSprite {
     /// Загружает `kukla.json` и картинки частей из той же папки.
     pub async fn load(rel_json: &str) -> Result<PuppetSprite, String> {
+        let mut loading = PuppetLoading::start(rel_json).await?;
+        while !loading.next().await? {}
+        Ok(loading.finish())
+    }
+}
+
+/// Кукла, которая загружается по одной картинке: между ними сцена успевает показать кадр.
+pub struct PuppetLoading {
+    dir: String,
+    sprite: PuppetSprite,
+}
+
+impl PuppetLoading {
+    /// Читает `kukla.json`. Картинок ещё нет.
+    pub async fn start(rel_json: &str) -> Result<PuppetLoading, String> {
         let bytes = load_bytes(rel_json).await?;
         let data: PuppetData =
             serde_json::from_slice(&bytes).map_err(|e| format!("{rel_json}: {e}"))?;
-        let dir = parent_dir(rel_json);
-        let mut textures = Vec::with_capacity(data.parts.len());
-        for p in &data.parts {
-            textures.push(load_texture(&format!("{dir}/{}", p.file)).await?);
-        }
+        let textures = Vec::with_capacity(data.parts.len());
         let puppet = Puppet::new(data).map_err(|e| format!("{rel_json}: {e}"))?;
-        Ok(PuppetSprite { puppet, textures })
+        Ok(PuppetLoading {
+            dir: parent_dir(rel_json).to_string(),
+            sprite: PuppetSprite { puppet, textures },
+        })
+    }
+
+    /// Загружает следующую картинку. Возвращает, все ли готовы. После ошибки можно
+    /// позвать ещё раз: загрузка продолжится с той же картинки.
+    pub async fn next(&mut self) -> Result<bool, String> {
+        let PuppetSprite { puppet, textures } = &mut self.sprite;
+        let parts = &puppet.data().parts;
+        if let Some(p) = parts.get(textures.len()) {
+            textures.push(load_texture(&format!("{}/{}", self.dir, p.file)).await?);
+        }
+        Ok(textures.len() == parts.len())
+    }
+
+    /// Готовая кукла. Звать, когда [`PuppetLoading::next`] ответил `true`.
+    pub fn finish(self) -> PuppetSprite {
+        self.sprite
     }
 }
 
