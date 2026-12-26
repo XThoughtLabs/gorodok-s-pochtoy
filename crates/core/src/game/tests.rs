@@ -2152,6 +2152,90 @@ fn letters_and_volume_are_kept_and_never_leave_their_limits() {
     }
 }
 
+/// Взрослый поставил игру, сразу убавил музыку и вышел.
+#[test]
+fn settings_made_before_the_first_play_are_kept_and_the_pigeon_still_introduces_himself() {
+    for reset in [false, true] {
+        let mut s = Shell::with_voice(None);
+        if reset {
+            s.tap(town::PLAY);
+            adult(&mut s, Parent::ResetGame);
+        }
+        s.hush();
+        s.send(Input::Pause);
+        s.send(Input::Parent(Parent::Volume(Channel::Music, 0)));
+        assert_eq!(s.saved.last().unwrap().life.settings.music, 0);
+        s.send(Input::Parent(Parent::Volume(Channel::Music, LOUDEST)));
+        let kept = s.saved.last().cloned().unwrap();
+        assert_eq!(kept.life.settings.music, LOUDEST, "обычная громкость тоже");
+        let again = Shell::with_voice(Some(kept));
+        assert_eq!(again.lines(), ["golub-znakomstvo"]);
+    }
+}
+
+#[test]
+fn letters_added_in_free_play_are_offered_at_once() {
+    let mut snapshot = free_play();
+    snapshot.life.settings.letters = 1;
+    snapshot.life.day.date = Some(5);
+    snapshot.life.day.delivered = vec![Resident::Kot];
+    snapshot.life.day.games = 1;
+    for in_album in [false, true] {
+        let mut s = Shell::new(Some(snapshot.clone()));
+        s.send(Input::Today(5));
+        s.tap(town::PLAY);
+        if in_album {
+            s.tap(town::ALBUM);
+        }
+        s.send(Input::Pause);
+        s.send(Input::Parent(Parent::Letters(3)));
+        assert_eq!(s.game.life().day.phase, Phase::Free);
+        s.send(Input::Resume);
+        if in_album {
+            s.tap(town::ALBUM_BACK);
+        }
+        assert_eq!(s.game.life().day.phase, Phase::Choosing);
+        assert!(s.log.contains(&Command::React(Actor::Envelopes)));
+        assert_eq!(s.saved.last().unwrap().life.day.phase, Phase::Choosing);
+        // Ничего не прибавили: конверты не появляются из ниоткуда.
+        let mut same = Shell::new(Some(snapshot.clone()));
+        same.send(Input::Today(5));
+        same.tap(town::PLAY);
+        adult(&mut same, Parent::Volume(Channel::Music, 2));
+        assert_eq!(same.game.life().day.phase, Phase::Free);
+    }
+}
+
+#[test]
+fn morning_met_in_the_album_begins_with_the_music_of_the_day() {
+    let mut snapshot = at_sunset();
+    snapshot.life.day.date = Some(5);
+    let mut s = Shell::new(Some(snapshot));
+    s.send(Input::Today(5));
+    s.tap(town::PLAY);
+    s.tap(town::ALBUM);
+    s.send(Input::Today(6));
+    s.tap(town::ALBUM_BACK);
+    let last = s.log.iter().rfind(|c| matches!(c, Command::Music(_)));
+    assert_eq!(last, Some(&Command::Music(Some(content::MUSIC_SQUARE))));
+}
+
+#[test]
+fn road_with_a_letter_has_its_own_music_while_someone_sits_in_the_corner() {
+    let mut s = mischief(Resident::Enot);
+    s.game.life.day.phase = Phase::Choosing;
+    s.game.life.day.letters = vec![Resident::Kot];
+    until(&mut s, Some(State::Waits));
+    s.tap(town::CORNER);
+    until(&mut s, Some(State::Objected));
+    s.tap(town::CORNER);
+    until(&mut s, Some(State::InCorner));
+    s.log.clear();
+    s.tap(town::letter_target(Resident::Kot));
+    let square = Command::Music(Some(content::MUSIC_SQUARE));
+    assert!(s.log.contains(&square), "{:?}", s.log);
+}
+
 #[test]
 fn adult_wakes_the_sleeping_town_even_when_the_clock_went_back() {
     let mut snapshot = at_sunset();

@@ -20,7 +20,11 @@ pub enum Parent {
 impl Game {
     pub(super) fn parent(&mut self, act: Parent, out: &mut Vec<Command>) {
         match act {
-            Parent::Letters(n) => self.life.settings.letters = n.clamp(1, 3),
+            Parent::Letters(n) => {
+                let n = n.clamp(1, 3);
+                self.more_letters |= n > self.life.settings.letters;
+                self.life.settings.letters = n;
+            }
             Parent::Volume(c, n) => *self.life.settings.volume_mut(c) = n.min(LOUDEST),
             Parent::Wake => {
                 if self.life.day.phase != Phase::Night {

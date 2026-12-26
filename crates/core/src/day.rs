@@ -228,6 +228,11 @@ impl Life {
         n
     }
 
+    /// В игру ещё ни разу не играли: записаны разве что настройки взрослого.
+    pub fn untouched(&self) -> bool {
+        self.day.phase == Phase::Morning && self.day.games == 0 && self.keep.days == 0
+    }
+
     /// Пришла ли дата позже сохранённой. Часы, переведённые назад, ничего не меняют.
     pub fn is_new_date(&self, today: Option<i32>) -> bool {
         match (today, self.day.date) {
@@ -305,6 +310,16 @@ impl Life {
         } else {
             Phase::Choosing
         };
+    }
+
+    /// Письма на сегодня кончились, но взрослый прибавил их: почта предлагает ещё. `true`,
+    /// если конверты появились.
+    pub fn offer_more(&mut self) -> bool {
+        if self.day.phase == Phase::Free && self.letters_left() {
+            self.show_letters();
+            return self.day.phase == Phase::Choosing;
+        }
+        false
     }
 
     /// Выбран конверт. `false`, если такого нет или сейчас не время.

@@ -1,6 +1,7 @@
 //! Площадь: утро, конверты, дорога с письмом, гулянье.
 
 use super::*;
+use crate::prank::State;
 
 /// Нажатия на одного героя подряд: кто, сколько, когда было последнее.
 type Pokes = Option<(Speaker, u32, u64)>;
@@ -11,6 +12,8 @@ impl Game {
         let reward = self.life.reward_shown();
         if self.life.is_new_date(self.today) {
             self.life.morning(self.today);
+            // Из альбома могли вернуться уже утром, а музыку площадь включила вечернюю.
+            out.push(self.music());
         }
         let first = !std::mem::replace(&mut self.greeted, true) && self.continued;
         let mut told = false;
@@ -43,7 +46,17 @@ impl Game {
             Phase::Evening if reward.is_some() => self.then("golub-vecher"),
             _ => {}
         }
+        self.offer_more_letters(out);
         self.save(out);
+    }
+
+    /// Взрослый прибавил писем, когда они уже кончились: почта предлагает ещё.
+    pub(super) fn offer_more_letters(&mut self, out: &mut Vec<Command>) {
+        if std::mem::take(&mut self.more_letters) && self.life.offer_more() {
+            self.envelopes_appear(out);
+            self.then("golub-eshchyo");
+            self.save(out);
+        }
     }
 
     fn good_morning(&mut self, out: &mut Vec<Command>) {
@@ -147,6 +160,10 @@ impl Game {
             return;
         }
         self.prank_waits(out);
+        if self.prank.as_ref().map(Prank::state) == Some(State::InCorner) {
+            // Дорога веселее угла. Музыка угла вернётся вместе с ребёнком.
+            out.push(self.music());
+        }
         // Дом, у которого стоит тележка, теперь откроется, только если письмо туда.
         self.entering.take_if(|h| *h != r);
         out.push(Command::React(Actor::Letter(r)));

@@ -25,7 +25,7 @@ mod tests;
 
 use crate::arcade::Arcade;
 use crate::content::{self, Resident};
-use crate::day::{Life, Phase, Reward};
+use crate::day::{Life, Phase, Reward, Settings};
 use crate::lines::{self, Line, Speaker};
 use crate::prank::Prank;
 use crate::save::Snapshot;
@@ -266,10 +266,12 @@ pub struct Game {
     saving: Option<(Op, Snapshot, bool)>,
     /// Последний записанный снимок. `None`: что лежит на диске, неизвестно.
     saved: Option<Snapshot>,
-    /// Самый первый запуск: снимка ещё не было, на заставке писать нечего.
+    /// В игру ещё не играли: голубь на заставке знакомится.
     first_run: bool,
-    /// Игра продолжается: при запуске снимок был.
+    /// Игра продолжается: в неё уже играли до этого запуска.
     continued: bool,
+    /// Взрослый прибавил писем: если на сегодня они кончились, почта предложит ещё.
+    more_letters: bool,
     /// Сцена, которую не удалось открыть: для строки в журнале и сообщения родителю.
     failed_scene: Option<Scene>,
     /// Сколько раз звучал каждый набор звуков: они идут по очереди.
@@ -321,6 +323,7 @@ impl Game {
         let life = snapshot
             .as_ref()
             .map_or_else(Life::default, |s| s.life.clone());
+        let untouched = life.untouched();
         Game {
             scene: Scene::Title,
             generation: 0,
@@ -349,8 +352,9 @@ impl Game {
             pointing: false,
             paused: false,
             saving: None,
-            first_run: snapshot.is_none(),
-            continued: snapshot.is_some(),
+            first_run: untouched,
+            continued: !untouched,
+            more_letters: false,
             saved: snapshot,
             failed_scene: None,
             turns: HashMap::new(),
@@ -552,7 +556,11 @@ impl Game {
             }
             Input::Parent(act) => self.parent(act, &mut out),
             Input::Resume => {
-                if std::mem::take(&mut self.paused) && self.life.is_new_date(self.today) {
+                let was = std::mem::take(&mut self.paused);
+                if was && self.scene == Scene::Square && self.shown {
+                    self.offer_more_letters(&mut out);
+                }
+                if was && self.life.is_new_date(self.today) {
                     // Вернулись уже на другой день: прежний закрыт, начатое в нём отменено.
                     match self.scene {
                         Scene::Title => {}
@@ -942,11 +950,13 @@ impl Game {
         if self.saving.is_some() || known {
             return;
         }
-        // Первый снимок пишется после заставки.
-        if self.scene == Scene::Title && self.first_run && !self.wipe {
+        // Первый снимок пишется после заставки, если взрослый ничего на ней не настроил.
+        let title = self.scene == Scene::Title;
+        let nothing_yet = self.saved.is_none() && self.life.settings == Settings::default();
+        if title && self.first_run && !self.wipe && nothing_yet {
             return;
         }
-        self.first_run &= self.wipe;
+        self.first_run &= self.wipe || title;
         let op = self.op();
         let both = self.wipe;
         self.saving = Some((op, snapshot.clone(), both));

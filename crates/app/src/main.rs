@@ -27,7 +27,7 @@ use band::Band;
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
-use gorodok_core::day::{Channel, Phase, LOUDEST};
+use gorodok_core::day::{Channel, Phase, Settings, LOUDEST};
 use gorodok_core::game::{Command, Game, Input, Op, OpResult, Parent, Scene};
 use gorodok_core::lines::{self, Speaker};
 use gorodok_core::save::LoadStatus;
@@ -689,6 +689,8 @@ impl Shell {
                 self.tell(Input::Resume);
                 if let Some(act) = act {
                     self.tell(Input::Parent(act));
+                    // «Стереть всю игру» возвращает и обычную громкость.
+                    self.tune();
                 }
             }
             Decision::Quit => self.quit = true,
@@ -713,16 +715,8 @@ impl Shell {
         }
     }
 
-    /// Громкость, которую выбрал взрослый. На слух ступени должны быть ровными, поэтому
-    /// тихие растут медленнее.
     fn tune(&mut self) {
-        let s = &self.game.life().settings;
-        let part = |c| (s.volume(c) as f32 / LOUDEST as f32).powf(1.6);
-        self.sounds.set_volumes(Volumes {
-            voice: part(Channel::Voice),
-            music: part(Channel::Music),
-            effects: part(Channel::Effects),
-        });
+        self.sounds.set_volumes(volumes(&self.game.life().settings));
     }
 
     /// Строка внизу настроек.
@@ -833,6 +827,17 @@ impl Shell {
                 None => String::new(),
             },
         )
+    }
+}
+
+/// Громкость, которую выбрал взрослый. На слух ступени должны быть ровными, поэтому тихие
+/// растут медленнее.
+fn volumes(s: &Settings) -> Volumes {
+    let part = |c| (s.volume(c).min(LOUDEST) as f32 / LOUDEST as f32).powf(1.6);
+    Volumes {
+        voice: part(Channel::Voice),
+        music: part(Channel::Music),
+        effects: part(Channel::Effects),
     }
 }
 
@@ -995,6 +1000,10 @@ async fn main() {
         Err(e) => return loading_failed(&mut journal, &e).await,
     };
     let mut sounds = Sounds::new();
+    if let Some(s) = &snapshot {
+        // Заставка поёт раньше, чем готова игра.
+        sounds.set_volumes(volumes(&s.life.settings));
+    }
     sounds.add_generated(TAP, &wav::tap()).await;
     // Городок уже спит: вместо весёлого начала сразу ночная заставка с колыбельной.
     let today = Some(dates::today());
@@ -1166,6 +1175,7 @@ async fn main() {
             shell.journal.flush();
             #[cfg(target_os = "android")]
             kit::android::finish();
+            #[cfg(not(target_os = "android"))]
             break;
         }
 

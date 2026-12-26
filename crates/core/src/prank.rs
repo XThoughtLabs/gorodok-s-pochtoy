@@ -45,18 +45,31 @@ const FIX_TIME: u32 = 3 * STEPS_PER_SECOND / 2;
 /// Точек холста за шаг: обычная походка и понурая.
 const WALK: f32 = 4.6;
 const TRUDGE: f32 = 3.2;
+/// Место, которое житель занимает на экране.
+const WIDTH: f32 = 90.0;
+const HEIGHT: f32 = 170.0;
 
 /// Где житель стоит, когда шалит: рядом с тележкой, лучше ближе к середине площади, но не
-/// за почтой.
+/// за почтой и не под кнопкой «Иди в угут».
 fn beside(cart: Point) -> Point {
     let side = if cart.x < 960.0 { 1.0 } else { -1.0 };
-    let place = |side: f32| Point::new(cart.x + side * 165.0, cart.y.clamp(380.0, 750.0) + 6.0);
-    let free = |p: &Point| (330.0..=1590.0).contains(&p.x) && town::standable(*p) == *p;
-    let sides = [place(side), place(-side)];
-    sides
-        .into_iter()
-        .find(free)
-        .unwrap_or_else(|| town::standable(sides[0]))
+    let level = cart.y.clamp(380.0, 750.0) + 6.0;
+    let places = [level, 750.0, 386.0].map(|y| [side, -side].map(|s| (cart.x + s * 165.0, y)));
+    let places = places.as_flattened().iter().map(|&(x, y)| Point::new(x, y));
+    let free = |p: &Point| {
+        let inside = (330.0..=1590.0).contains(&p.x) && town::standable(*p) == *p;
+        inside && !under_the_button(*p)
+    };
+    let first = Point::new(cart.x + side * 165.0, level);
+    let mut places = places.filter(free);
+    places.next().unwrap_or_else(|| town::standable(first))
+}
+
+/// Закроет ли кнопка того, кто стоит в этой точке.
+fn under_the_button(p: Point) -> bool {
+    let (x, y, w, h) = town::corner_target().shape.bounds();
+    let [x, y, w, h] = [x, y, w, h].map(|v| v as f32);
+    (x - WIDTH / 2.0..x + w + WIDTH / 2.0).contains(&p.x) && (y..y + h + HEIGHT).contains(&p.y)
 }
 
 #[derive(Clone, Debug)]
@@ -320,6 +333,7 @@ mod tests {
             assert_eq!(town::standable(spot), spot, "{cart:?}");
             assert!((240.0 + HALF..1680.0 - HALF).contains(&spot.x), "{cart:?}");
             assert!((spot.x - cart.x).abs() > 106.0 + 30.0, "{cart:?}: {spot:?}");
+            assert!(!under_the_button(spot), "{cart:?}: {spot:?}");
         }
     }
 }
