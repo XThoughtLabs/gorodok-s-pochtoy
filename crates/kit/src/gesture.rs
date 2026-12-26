@@ -1,0 +1,541 @@
+//! Распознавание жеста по списку целей (раздел 9 архитектуры).
+//!
+//! Правила:
+//! - первый палец или кнопка мыши, которые легли на активную цель, становятся
+//!   владельцем жеста; второй палец не учитывается;
+//! - касание даёт только отклик, действие даёт подъём пальца над той же целью или в
+//!   её запасе 30 точек, если палец не внутри другой цели;
+//! - цель, лежащая под исходной (фон под кнопкой), при подъёме пальца не мешает;
+//! - цель с признаком «при касании» срабатывает сразу (только мини-аркады);
+//! - принятый жест даёт ровно одно действие, отменённый ни одного;
+//! - та же цель не принимает новое нажатие 250 мс, цель «при касании» 80 мс.
+
+use crate::canvas::Viewport;
+use contract::{Target, TargetId, Trigger, STEPS_PER_SECOND};
+
+/// Запас вокруг исходной цели при подъёме пальца, в точках холста.
+pub const RELEASE_MARGIN: f32 = 30.0;
+/// Защита от дребезга обычной цели, в шагах (250 мс).
+pub const DEBOUNCE_STEPS: u64 = (STEPS_PER_SECOND as u64 * 250) / 1000;
+/// Защита от дребезга цели «при касании», в шагах (80 мс, округление вверх).
+pub const DEBOUNCE_STEPS_ON_TOUCH: u64 = (STEPS_PER_SECOND as u64 * 80).div_ceil(1000);
+
+/// Номер пальца. Мышь имеет номер [`MOUSE`].
+pub type PointerId = u64;
+pub const MOUSE: PointerId = u64::MAX;
+
+/// Сырое событие ввода в точках экрана. Его отдаёт модуль `input`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawInput {
+    Down {
+        pointer: PointerId,
+        x: f32,
+        y: f32,
+    },
+    Up {
+        pointer: PointerId,
+        x: f32,
+        y: f32,
+    },
+    /// Система отменила касание.
+    Cancel {
+        pointer: PointerId,
+    },
+    /// Приложение свернули или оно потеряло фокус.
+    Paused,
+    /// Приложение вернули.
+    Resumed,
+}
+
+/// Что получилось из события ввода.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Ничего: палец мимо целей, чужой палец, дребезг.
+    None,
+    /// Палец лёг на цель: показать отклик, действия ещё нет.
+    Feedback(TargetId),
+    /// Действие: цель выбрана.
+    Fired(TargetId),
+    /// Палец поднят внутри другой цели. В заданиях, где предмет кладут на место, это
+    /// перенос; в остальных местах сцена считает это отменой.
+    Dropped { from: TargetId, to: TargetId },
+    /// Жест отменён: показать, что цель отпущена.
+    Cancelled(TargetId),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Owner {
+    pointer: PointerId,
+    /// Исходная цель; `None`, если действие уже выдано при касании.
+    target: Option<Target>,
+}
+
+/// Распознаватель жестов одной сцены.
+#[derive(Clone, Debug, Default)]
+pub struct Gestures {
+    owner: Option<Owner>,
+    /// Когда какая цель сработала в последний раз: (цель, номер шага).
+    last_fired: Vec<(TargetId, u64)>,
+}
+
+impl Gestures {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Идёт ли сейчас жест.
+    pub fn busy(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    fn debounced(&self, t: &Target, step: u64) -> bool {
+        let wait = match t.trigger {
+            Trigger::OnRelease => DEBOUNCE_STEPS,
+            Trigger::OnTouch => DEBOUNCE_STEPS_ON_TOUCH,
+        };
+        self.last_fired
+            .iter()
+            .any(|&(id, at)| id == t.id && step < at + wait)
+    }
+
+    fn mark_fired(&mut self, id: TargetId, step: u64) {
+        self.last_fired.retain(|&(i, _)| i != id);
+        self.last_fired.push((id, step));
+    }
+
+    /// Палец или кнопка мыши опустились в точке холста. Цели перечислены по
+    /// приоритету: первая подходящая выигрывает, фоновая цель стоит последней.
+    pub fn press(
+        &mut self,
+        pointer: PointerId,
+        x: f32,
+        y: f32,
+        targets: &[Target],
+        step: u64,
+    ) -> Outcome {
+        if self.owner.is_some() {
+            return Outcome::None;
+        }
+        let Some(t) = targets
+            .iter()
+            .find(|t| t.shape.contains(x, y, 0.0))
+            .copied()
+        else {
+            return Outcome::None;
+        };
+        if self.debounced(&t, step) {
+            return Outcome::None;
+        }
+        match t.trigger {
+            Trigger::OnTouch => {
+                self.owner = Some(Owner {
+                    pointer,
+                    target: None,
+                });
+                self.mark_fired(t.id, step);
+                Outcome::Fired(t.id)
+            }
+            Trigger::OnRelease => {
+                self.owner = Some(Owner {
+                    pointer,
+                    target: Some(t),
+                });
+                Outcome::Feedback(t.id)
+            }
+        }
+    }
+
+    /// Палец или кнопка мыши поднялись в точке холста.
+    pub fn release(
+        &mut self,
+        pointer: PointerId,
+        x: f32,
+        y: f32,
+        targets: &[Target],
+        step: u64,
+    ) -> Outcome {
+        let Some(owner) = self.owner else {
+            return Outcome::None;
+        };
+        if owner.pointer != pointer {
+            return Outcome::None;
+        }
+        self.owner = None;
+        let Some(src) = owner.target else {
+            return Outcome::None;
+        };
+        // Исходная цель могла исчезнуть за время жеста: тогда это отмена.
+        if !targets.iter().any(|t| t.id == src.id) {
+            return Outcome::Cancelled(src.id);
+        }
+        // Верхняя цель под пальцем. Цель, которая лежит под исходной (стоит в списке
+        // позже и пересекается с ней, как фон под кнопкой), «другой целью» не считается:
+        // иначе запас вокруг кнопки на фоне не работал бы.
+        let src_index = targets.iter().position(|t| t.id == src.id).unwrap_or(0);
+        let other = targets.iter().enumerate().find(|(i, t)| {
+            t.id != src.id
+                && t.shape.contains(x, y, 0.0)
+                && !(*i > src_index && contract::gap(&src.shape, &t.shape) <= 0.0)
+        });
+        if let Some((_, other)) = other {
+            return Outcome::Dropped {
+                from: src.id,
+                to: other.id,
+            };
+        }
+        if src.shape.contains(x, y, RELEASE_MARGIN) {
+            self.mark_fired(src.id, step);
+            Outcome::Fired(src.id)
+        } else {
+            Outcome::Cancelled(src.id)
+        }
+    }
+
+    /// Принимает сырое событие: переводит точку экрана в точку холста и применяет
+    /// правила жеста. Отмена касания владельца и пауза отменяют жест.
+    pub fn feed(
+        &mut self,
+        raw: RawInput,
+        view: &Viewport,
+        targets: &[Target],
+        step: u64,
+    ) -> Outcome {
+        match raw {
+            RawInput::Down { pointer, x, y } => {
+                let (cx, cy) = view.to_canvas(x, y);
+                self.press(pointer, cx, cy, targets, step)
+            }
+            RawInput::Up { pointer, x, y } => {
+                let (cx, cy) = view.to_canvas(x, y);
+                self.release(pointer, cx, cy, targets, step)
+            }
+            RawInput::Cancel { pointer } => match self.owner {
+                Some(o) if o.pointer == pointer => self.cancel(),
+                _ => Outcome::None,
+            },
+            RawInput::Paused => self.cancel(),
+            RawInput::Resumed => Outcome::None,
+        }
+    }
+
+    /// Отмена всего жеста: система отменила касание, пауза, смена сцены, смена масштаба.
+    pub fn cancel(&mut self) -> Outcome {
+        match self.owner.take() {
+            Some(Owner {
+                target: Some(t), ..
+            }) => Outcome::Cancelled(t.id),
+            _ => Outcome::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contract::Shape;
+
+    fn t(id: u32, x: i32, trigger: Trigger) -> Target {
+        Target {
+            id: TargetId(id),
+            shape: Shape::Rect {
+                x,
+                y: 300,
+                w: 160,
+                h: 160,
+            },
+            trigger,
+        }
+    }
+    fn two() -> Vec<Target> {
+        vec![t(1, 300, Trigger::OnRelease), t(2, 500, Trigger::OnRelease)]
+    }
+
+    #[test]
+    fn press_gives_feedback_and_release_fires_once() {
+        let mut g = Gestures::new();
+        let ts = two();
+        assert_eq!(
+            g.press(1, 350.0, 350.0, &ts, 0),
+            Outcome::Feedback(TargetId(1))
+        );
+        assert_eq!(
+            g.release(1, 350.0, 350.0, &ts, 3),
+            Outcome::Fired(TargetId(1))
+        );
+        assert_eq!(g.release(1, 350.0, 350.0, &ts, 3), Outcome::None);
+        assert!(!g.busy());
+    }
+
+    #[test]
+    fn release_within_30_margin_fires_and_beyond_cancels() {
+        let ts = vec![t(1, 300, Trigger::OnRelease)];
+        let mut g = Gestures::new();
+        g.press(1, 310.0, 310.0, &ts, 0);
+        assert_eq!(
+            g.release(1, 270.0, 310.0, &ts, 1),
+            Outcome::Fired(TargetId(1))
+        );
+        let mut g = Gestures::new();
+        g.press(1, 310.0, 310.0, &ts, 0);
+        assert_eq!(
+            g.release(1, 269.0, 310.0, &ts, 1),
+            Outcome::Cancelled(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn release_inside_other_target_is_drop_not_fire() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(1, 350.0, 350.0, &ts, 0);
+        assert_eq!(
+            g.release(1, 550.0, 350.0, &ts, 1),
+            Outcome::Dropped {
+                from: TargetId(1),
+                to: TargetId(2)
+            }
+        );
+    }
+
+    #[test]
+    fn margin_of_source_does_not_reach_into_neighbour() {
+        // Зазор 40: точка в 10 точках от соседа лежит в запасе исходной цели и вне соседа.
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(1, 350.0, 350.0, &ts, 0);
+        assert_eq!(
+            g.release(1, 490.0, 350.0, &ts, 1),
+            Outcome::Fired(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn second_finger_is_ignored() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(1, 350.0, 350.0, &ts, 0);
+        assert_eq!(g.press(2, 550.0, 350.0, &ts, 0), Outcome::None);
+        assert_eq!(g.release(2, 550.0, 350.0, &ts, 1), Outcome::None);
+        assert_eq!(
+            g.release(1, 350.0, 350.0, &ts, 2),
+            Outcome::Fired(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn finger_outside_targets_does_not_own_gesture_or_block_next() {
+        let mut g = Gestures::new();
+        let ts = two();
+        assert_eq!(g.press(1, 10.0, 10.0, &ts, 0), Outcome::None);
+        assert!(!g.busy());
+        // Палец на краю экрана следующему пальцу не мешает и задним числом не нажимает.
+        assert_eq!(
+            g.press(2, 350.0, 350.0, &ts, 0),
+            Outcome::Feedback(TargetId(1))
+        );
+        assert_eq!(g.release(1, 350.0, 350.0, &ts, 1), Outcome::None);
+    }
+
+    #[test]
+    fn cancel_gives_no_action() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(1, 350.0, 350.0, &ts, 0);
+        assert_eq!(g.cancel(), Outcome::Cancelled(TargetId(1)));
+        assert_eq!(g.release(1, 350.0, 350.0, &ts, 1), Outcome::None);
+        assert_eq!(g.cancel(), Outcome::None);
+    }
+
+    #[test]
+    fn same_target_is_debounced_250ms_but_other_target_works() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(1, 350.0, 350.0, &ts, 0);
+        g.release(1, 350.0, 350.0, &ts, 0);
+        assert_eq!(g.press(1, 350.0, 350.0, &ts, 14), Outcome::None);
+        assert_eq!(
+            g.press(1, 550.0, 350.0, &ts, 14),
+            Outcome::Feedback(TargetId(2))
+        );
+        g.cancel();
+        assert_eq!(
+            g.press(1, 350.0, 350.0, &ts, 15),
+            Outcome::Feedback(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn on_touch_target_fires_at_press_and_not_again_at_release() {
+        let mut g = Gestures::new();
+        let ts = vec![t(1, 300, Trigger::OnTouch)];
+        assert_eq!(
+            g.press(1, 350.0, 350.0, &ts, 0),
+            Outcome::Fired(TargetId(1))
+        );
+        assert!(g.busy());
+        assert_eq!(g.release(1, 350.0, 350.0, &ts, 1), Outcome::None);
+        // Дребезг 80 мс это 5 шагов.
+        assert_eq!(g.press(1, 350.0, 350.0, &ts, 4), Outcome::None);
+        assert_eq!(
+            g.press(1, 350.0, 350.0, &ts, 5),
+            Outcome::Fired(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn first_matching_target_wins_so_background_goes_last() {
+        let bg = Target {
+            id: TargetId(99),
+            shape: Shape::Rect {
+                x: 240,
+                y: 0,
+                w: 1440,
+                h: 1080,
+            },
+            trigger: Trigger::OnRelease,
+        };
+        let ts = vec![t(1, 300, Trigger::OnRelease), bg];
+        let mut g = Gestures::new();
+        assert_eq!(
+            g.press(1, 350.0, 350.0, &ts, 0),
+            Outcome::Feedback(TargetId(1))
+        );
+        g.cancel();
+        assert_eq!(
+            g.press(1, 900.0, 900.0, &ts, 0),
+            Outcome::Feedback(TargetId(99))
+        );
+    }
+
+    #[test]
+    fn background_under_button_does_not_block_release_or_margin() {
+        let bg = Target {
+            id: TargetId(99),
+            shape: Shape::Rect {
+                x: 240,
+                y: 0,
+                w: 1440,
+                h: 1080,
+            },
+            trigger: Trigger::OnRelease,
+        };
+        let ts = vec![
+            t(1, 300, Trigger::OnRelease),
+            t(2, 500, Trigger::OnRelease),
+            bg,
+        ];
+        let mut g = Gestures::new();
+        g.press(1, 350.0, 350.0, &ts, 0);
+        assert_eq!(
+            g.release(1, 350.0, 350.0, &ts, 1),
+            Outcome::Fired(TargetId(1))
+        );
+        // Запас 30 точек над кнопкой работает и на фоне.
+        g.press(1, 350.0, 350.0, &ts, 100);
+        assert_eq!(
+            g.release(1, 350.0, 275.0, &ts, 101),
+            Outcome::Fired(TargetId(1))
+        );
+        // Дальше запаса это отмена: тележка на фоне не едет.
+        g.press(1, 350.0, 350.0, &ts, 200);
+        assert_eq!(
+            g.release(1, 350.0, 200.0, &ts, 201),
+            Outcome::Cancelled(TargetId(1))
+        );
+        // Соседняя кнопка остаётся другой целью.
+        g.press(1, 350.0, 350.0, &ts, 300);
+        assert_eq!(
+            g.release(1, 550.0, 350.0, &ts, 301),
+            Outcome::Dropped {
+                from: TargetId(1),
+                to: TargetId(2)
+            }
+        );
+        // Нажали фон, отпустили на кнопке: кнопка выше, это не действие фона.
+        g.press(1, 900.0, 900.0, &ts, 400);
+        assert_eq!(
+            g.release(1, 350.0, 350.0, &ts, 401),
+            Outcome::Dropped {
+                from: TargetId(99),
+                to: TargetId(1)
+            }
+        );
+    }
+
+    #[test]
+    fn target_gone_during_gesture_cancels() {
+        let mut g = Gestures::new();
+        g.press(1, 350.0, 350.0, &two(), 0);
+        assert_eq!(
+            g.release(1, 350.0, 350.0, &[], 1),
+            Outcome::Cancelled(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn feed_converts_screen_points_and_pause_cancels() {
+        // Экран 960×540: масштаб 0,5 по высоте не подходит, вписывается 1440×1080 в 960×540 с масштабом 0,5.
+        let v = Viewport::fit(960.0, 540.0);
+        let ts = two();
+        let mut g = Gestures::new();
+        // Точка холста (350, 350) это точка экрана (175, 175).
+        assert_eq!(
+            g.feed(
+                RawInput::Down {
+                    pointer: 1,
+                    x: 175.0,
+                    y: 175.0
+                },
+                &v,
+                &ts,
+                0
+            ),
+            Outcome::Feedback(TargetId(1))
+        );
+        assert_eq!(
+            g.feed(RawInput::Cancel { pointer: 2 }, &v, &ts, 0),
+            Outcome::None
+        );
+        assert_eq!(
+            g.feed(RawInput::Paused, &v, &ts, 0),
+            Outcome::Cancelled(TargetId(1))
+        );
+        assert_eq!(
+            g.feed(
+                RawInput::Up {
+                    pointer: 1,
+                    x: 175.0,
+                    y: 175.0
+                },
+                &v,
+                &ts,
+                1
+            ),
+            Outcome::None
+        );
+        assert_eq!(
+            g.feed(
+                RawInput::Down {
+                    pointer: 1,
+                    x: 175.0,
+                    y: 175.0
+                },
+                &v,
+                &ts,
+                2
+            ),
+            Outcome::Feedback(TargetId(1))
+        );
+        assert_eq!(
+            g.feed(RawInput::Cancel { pointer: 1 }, &v, &ts, 2),
+            Outcome::Cancelled(TargetId(1))
+        );
+        assert_eq!(g.feed(RawInput::Resumed, &v, &ts, 2), Outcome::None);
+    }
+
+    #[test]
+    fn debounce_constants() {
+        assert_eq!(DEBOUNCE_STEPS, 15);
+        assert_eq!(DEBOUNCE_STEPS_ON_TOUCH, 5);
+    }
+}

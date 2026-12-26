@@ -1,0 +1,16 @@
+[package]
+name = "tools"
+description = "Подготовка картинок: из нарезки героев и городка в размер игры"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "podgotovka"
+path = "src/main.rs"
+
+[dependencies]
+image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+kit = { path = "../kit" }

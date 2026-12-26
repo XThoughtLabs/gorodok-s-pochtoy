@@ -1,0 +1,9 @@
+[package]
+name = "arcades-demo"
+description = "Пробный запуск мини-аркад без городка. Папкой владеет задание «Разработать мини-аркады для игры»"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Зависимости добавляет задание мини-аркад: contract для правил, kit для сцен.
+[dependencies]
