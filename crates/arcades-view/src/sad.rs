@@ -3,6 +3,7 @@
 use crate::holst::{Holst, Kartinka, BELYY};
 use crate::obshchee::{self, plavno, Geroy};
 use arcades::sad::{mesta, Faza, Vid, KACHANIE, KUSTOV};
+use std::f32::consts::TAU;
 
 /// За сколько секунд куст никнет, оживает от воды и распускает цветы.
 const NIKNET: f32 = 0.65;
@@ -17,9 +18,11 @@ pub const ZEMLYA: f32 = 130.0;
 /// Точек холста в одной точке картинки куста.
 const KUST: f32 = 0.86;
 const ENOT: f32 = 0.68;
-/// Лапа енота от его ступней и насколько он поднимает лейку, когда льёт.
-const LAPA: (f32, f32) = (98.0, -100.0);
-const PODNYAL: f32 = 88.0;
+/// Носик наклонённой лейки от ступней енота. Лейка у него в лапах, в самой кукле.
+pub const NOSIK: (f32, f32) = (146.0, -79.0);
+/// Когда всё расцвело, енот ставит лейку рядом: где она и за сколько секунд.
+const LEYKA_RYADOM: f32 = 112.0;
+const STAVIT: f32 = 0.25;
 
 /// Куст в одном из своих видов: картинка, её ширина и высота.
 struct VidKusta(&'static str, f32, f32);
@@ -73,6 +76,8 @@ pub struct Stsena {
     sobrano: u32,
     /// Сколько секунд назад расцвёл последний куст.
     rastsvel_nazad: f32,
+    /// Сколько секунд игра уже пройдена.
+    konets_nazad: f32,
 }
 
 impl Default for Stsena {
@@ -81,9 +86,10 @@ impl Default for Stsena {
             vyalost: [0.0; KUSTOV],
             tsvetenie: [0.0; KUSTOV],
             poryadok: [None; KUSTOV],
-            enot: Geroy::novyy("enot"),
+            enot: Geroy::novyy("enot").v_dvizhenii("stoit-s-leykoy", 0.0),
             sobrano: 0,
             rastsvel_nazad: 60.0,
+            konets_nazad: 0.0,
         }
     }
 }
@@ -138,15 +144,24 @@ impl Stsena {
             self.sobrano = v.sobrano;
             self.rastsvel_nazad = 0.0;
         }
-        let dvizhenie = match v.faza {
-            Faza::Polivaet { ostalos, .. } if 1.0 - ostalos as f32 / (v.faza_vsego.max(1) as f32) < IDYOT => {
-                Geroy::IDYOT
-            }
-            Faza::Konets => Geroy::RAD,
-            _ if self.rastsvel_nazad < 1.5 => Geroy::RAD,
-            _ => Geroy::STOIT,
+        self.konets_nazad = if v.faza == Faza::Konets {
+            self.konets_nazad + dt
+        } else {
+            0.0
         };
-        self.enot.delaet(dvizhenie, dt);
+        match v.faza {
+            Faza::Polivaet { ostalos, .. } => {
+                let d = 1.0 - ostalos as f32 / v.faza_vsego.max(1) as f32;
+                if d < IDYOT {
+                    self.enot.delaet("idyot-s-leykoy", dt);
+                } else {
+                    let vremya = vremya_poliva((d - IDYOT) / (1.0 - IDYOT));
+                    self.enot = self.enot.v_dvizhenii("polivaet", vremya);
+                }
+            }
+            Faza::Konets => self.enot.delaet(Geroy::RAD, dt),
+            _ => self.enot.delaet("stoit-s-leykoy", dt),
+        }
     }
 
     pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
@@ -156,15 +171,14 @@ impl Stsena {
         let gde = |k: Option<u8>| k.map_or(doma(v.kustov), |k| u_kusta(kusty[usize::from(k)]));
         let mut enot = gde(v.enot_u);
         let mut nazad = false;
-        // Насколько лейка наклонена, от 0 до 1.
-        let mut lyot = 0.0;
+        let mut lyot = false;
         if let Faza::Polivaet { kust, ostalos } = v.faza {
             let d = 1.0 - ostalos as f32 / v.faza_vsego.max(1) as f32;
             let k = gde(Some(kust));
             nazad = d < IDYOT && k.0 < enot.0;
             let p = plavno(d / IDYOT);
             enot = (enot.0 + (k.0 - enot.0) * p, enot.1 + (k.1 - enot.1) * p);
-            lyot = ((d - IDYOT) * 10.0).min((1.0 - d) * 10.0).clamp(0.0, 1.0);
+            lyot = (NAKLONIL..VYPRYAMIL).contains(&((d - IDYOT) / (1.0 - IDYOT)));
         }
         // Дальнее рисуем раньше ближнего.
         let mut poryadok: Vec<(f32, Option<u8>)> = (0u8..)
@@ -205,34 +219,39 @@ impl Stsena {
     }
 
     /// Енот с лейкой, `gde`: его ступни.
-    fn enot_s_leykoy(&self, h: &mut dyn Holst, gde: (f32, f32), nazad: bool, lyot: f32, vremya: f32) {
+    fn enot_s_leykoy(&self, h: &mut dyn Holst, gde: (f32, f32), nazad: bool, lyot: bool, vremya: f32) {
         let (x, y) = gde;
-        let storona = if nazad { -1.0 } else { 1.0 };
         obshchee::ten(h, x, y - 2.0, 270.0, 0.9);
-        self.enot.narisovat(h, x, y, ENOT, nazad);
-        // На картинке носик лейки слева, ручка справа. Зеркально она льёт вправо.
-        let na_hodu = if self.enot.dvizhenie() == Geroy::IDYOT {
-            5.0 * (vremya * 12.0).sin()
+        // Куст расцвёл: енот два раза подпрыгивает от радости, лейка у него в лапах.
+        let t = self.rastsvel_nazad / 0.9;
+        let pryzhok = if t < 1.0 && self.konets_nazad == 0.0 {
+            24.0 * (TAU * t).sin().abs()
         } else {
             0.0
         };
-        let (lx, ly) = (x + LAPA.0 * storona, y + LAPA.1 - PODNYAL * lyot + na_hodu);
-        h.kartinka(
-            &Kartinka::nova("sad/leyka.png", lx, ly, 156.0)
-                .opora(0.9, 0.3)
-                .k(-storona, 1.0)
-                .ugol(storona * (-0.55 + 0.65 * lyot)),
-        );
-        if lyot >= 1.0 {
-            let (nx, ny) = (lx + 126.0, ly + 62.0);
+        self.enot.narisovat(h, x, y - pryzhok, ENOT, nazad);
+        if self.konets_nazad > 0.0 {
+            // Лапы заняты радостью: лейка опускается на траву рядом.
+            let d = plavno(self.konets_nazad / STAVIT);
+            let (lx, ly) = (x + LEYKA_RYADOM, y + 6.0 - 70.0 * (1.0 - d));
+            obshchee::ten(h, lx, y + 2.0, 150.0, 0.8 * d);
+            h.kartinka(
+                &Kartinka::nova("sad/leyka.png", lx, ly, 138.0)
+                    .opora(0.5, 1.0)
+                    .k(-1.0, 1.0),
+            );
+        }
+        if lyot {
+            // Струйка падает из носика под куст.
+            let (nx, ny) = (x + NOSIK.0, y + NOSIK.1);
             for i in 0..9u8 {
                 let f = f32::from(i);
                 let t = (vremya * 1.9 + f / 9.0).fract();
                 h.kartinka(
                     &Kartinka::nova(
                         "sad/kaplya.png",
-                        nx + (24.0 + 22.0 * (f % 4.0)) * t,
-                        ny - 14.0 * (f % 3.0) + 130.0 * t * t,
+                        nx + 8.0 + (24.0 + 16.0 * (f % 4.0)) * t,
+                        ny - 9.0 * (f % 3.0) + 84.0 * t * t,
                         19.0,
                     )
                     .ugol(-0.5 * (1.0 - t))
@@ -241,6 +260,25 @@ impl Stsena {
             }
         }
     }
+}
+
+/// Какую часть полива лейка уже наклонена: от и до.
+const NAKLONIL: f32 = 0.25;
+const VYPRYAMIL: f32 = 0.8;
+
+/// Какой миг движения «поливает» показать, когда прошла доля `d` полива: енот
+/// наклоняет лейку, льёт, покачивая её, и выпрямляет. Само движение длиннее.
+fn vremya_poliva(d: f32) -> f32 {
+    const KADROV_V_SEKUNDE: f32 = 12.0;
+    // Кадры 21 и 33 одинаковые: между ними лейка качнулась ещё раз.
+    let kadr = if d < NAKLONIL {
+        9.0 * d / NAKLONIL
+    } else if d < VYPRYAMIL {
+        9.0 + 12.0 * (d - NAKLONIL) / (VYPRYAMIL - NAKLONIL)
+    } else {
+        33.0 + 8.0 * ((d - VYPRYAMIL) / (1.0 - VYPRYAMIL)).min(1.0)
+    };
+    kadr / KADROV_V_SEKUNDE
 }
 
 /// Куст, ступающий корнями на (`x`, `y`). `vyalost` и `tsvetenie` от 0 до 1,

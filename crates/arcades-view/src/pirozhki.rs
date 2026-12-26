@@ -21,6 +21,25 @@ const DOSKA_Y: f32 = 948.0;
 /// Корзина кота: туда он убирает пирожок, который долго ждал.
 pub const KORZINA_X: f32 = 720.0;
 pub const KORZINA_Y: f32 = 578.0;
+/// Где кот стоит за столом.
+const KOT: (f32, f32) = (KORZINA_X - 10.0, 745.0);
+const KOT_K: f32 = 1.08;
+/// Вытянутая лапа кота от его ступней и насколько левее пирожка она ложится.
+pub const LAPA: (f32, f32) = (250.0 * KOT_K, -222.0 * KOT_K);
+const SBOKU: f32 = 70.0;
+/// Насколько кот наклоняется к столу, когда тянется.
+const NAKLON: f32 = 66.0;
+/// Пирожок вот-вот остынет: за столько шагов кот начинает к нему красться.
+const KRADYOTSYA: f32 = 110.0;
+/// Доли уборки: кот дотянулся до пирожка, донёс его до корзины и отпустил.
+const DOTYANULSYA: f32 = 0.18;
+const OTPUSTIL: f32 = 0.84;
+/// В движении «тянется» кот сначала стоит с поднятой лапой, потом вытягивает её
+/// и держит вытянутой: секунды этих мигов.
+const TYANETSYA: &str = "tyanetsya";
+const VYTYAGIVAET: f32 = 5.0 / 12.0;
+const VYTYANUL: f32 = 9.0 / 12.0;
+const DERZHIT: f32 = 20.0 / 12.0;
 /// За сколько шагов до готовности пирожок начинает румяниться. Дольше нельзя:
 /// ребёнок уже видит румяный пирожок, а по правилам он ещё сырой.
 const RUMYANETS: f32 = 18.0;
@@ -51,6 +70,21 @@ pub struct Stsena {
     lyog_nazad: f32,
     /// Сколько шагов румяный пирожок уже показывал себя.
     gotov: f32,
+    /// Где кот стоит сейчас и насколько наклонился к столу, от 0 до 1.
+    kot_x: f32,
+    naklon: f32,
+    /// Тянется влево.
+    vlevo: bool,
+}
+
+/// Где кот стоит, чтобы дотянуться до пирожка на этом месте, и смотрит ли влево.
+fn u_pirozhka(mesto: u8) -> (f32, bool) {
+    let x = MESTO_X[usize::from(mesto)] as f32;
+    if x < KOT.0 {
+        (x + SBOKU + LAPA.0, true)
+    } else {
+        (x - SBOKU - LAPA.0, false)
+    }
 }
 
 impl Default for Stsena {
@@ -60,13 +94,17 @@ impl Default for Stsena {
             sobrano: 0,
             lyog_nazad: 60.0,
             gotov: 0.0,
+            kot_x: KOT.0,
+            naklon: 0.0,
+            vlevo: false,
         }
     }
 }
 
 impl Stsena {
     pub fn obnovit(&mut self, v: &Vid, dt: f32) {
-        self.lyog_nazad += dt.max(0.0);
+        let dt = dt.max(0.0);
+        self.lyog_nazad += dt;
         if v.sobrano != self.sobrano {
             self.sobrano = v.sobrano;
             self.lyog_nazad = 0.0;
@@ -74,15 +112,59 @@ impl Stsena {
         if let Faza::Gotov { ostalos, .. } = v.faza {
             self.gotov = v.faza_vsego.saturating_sub(ostalos) as f32;
         }
-        let dvizhenie = match v.faza {
-            Faza::NaTarelku { .. } | Faza::Konets => Geroy::RAD,
-            // Пирожок ещё сырой или остыл: кот что-то говорит ребёнку.
-            Faza::Ubiraet { .. } => "govorit",
-            _ if v.kachaetsya.iter().any(|&k| k > 0) => "govorit",
-            Faza::Gotov { .. } => Geroy::MASHET,
-            _ => Geroy::STOIT,
+        let idti = |x: &mut f32, kuda: f32| {
+            // Сначала ровно, у самого места мягко.
+            let ostalos = (kuda - *x).abs();
+            let shag = (ostalos * dt * 7.0).clamp(30.0 * dt, 460.0 * dt).min(ostalos);
+            *x += shag * (kuda - *x).signum();
         };
-        self.kot.delaet(dvizhenie, dt);
+        self.naklon = 0.0;
+        match v.faza {
+            Faza::Gotov {
+                mesto,
+                ostalos,
+                sam: false,
+            } if (ostalos as f32) < KRADYOTSYA => {
+                // Пирожок остывает: кот хитро подкрадывается к нему за столом.
+                let (kuda, vlevo) = u_pirozhka(mesto);
+                self.vlevo = vlevo;
+                idti(&mut self.kot_x, kuda);
+                let d = 1.0 - ostalos as f32 / KRADYOTSYA;
+                self.kot = self.kot.v_dvizhenii(TYANETSYA, VYTYAGIVAET * d);
+            }
+            Faza::Ubiraet { mesto, ostalos } => {
+                let d = 1.0 - ostalos as f32 / v.faza_vsego.max(1) as f32;
+                let (u_nego, vlevo) = u_pirozhka(mesto);
+                self.vlevo = vlevo;
+                if d < DOTYANULSYA {
+                    idti(&mut self.kot_x, u_nego);
+                } else {
+                    // Несёт, пока пирожок не окажется над корзиной.
+                    let do_korziny = KORZINA_X - MESTO_X[usize::from(mesto)] as f32;
+                    self.kot_x = u_nego + do_korziny * nesyot(d);
+                }
+                self.naklon = naklon_pri_uborke(d);
+                let vremya = if d < DOTYANULSYA {
+                    VYTYAGIVAET + (VYTYANUL - VYTYAGIVAET) * d / DOTYANULSYA
+                } else {
+                    VYTYANUL + (DERZHIT - VYTYANUL) * (d - DOTYANULSYA) / (1.0 - DOTYANULSYA)
+                };
+                self.kot = self.kot.v_dvizhenii(TYANETSYA, vremya);
+            }
+            _ => {
+                idti(&mut self.kot_x, KOT.0);
+                let idyot = (self.kot_x - KOT.0).abs() > 8.0;
+                let dvizhenie = match v.faza {
+                    Faza::NaTarelku { .. } | Faza::Konets => Geroy::RAD,
+                    _ if idyot => Geroy::IDYOT,
+                    // Пирожок ещё сырой: кот говорит об этом ребёнку.
+                    _ if v.kachaetsya.iter().any(|&k| k > 0) => "govorit",
+                    Faza::Gotov { .. } => Geroy::MASHET,
+                    _ => Geroy::STOIT,
+                };
+                self.kot.delaet(dvizhenie, dt);
+            }
+        }
     }
 
     pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
@@ -101,7 +183,9 @@ impl Stsena {
         let dolya = |ostalos: u32| proshlo(ostalos) / v.faza_vsego.max(1) as f32;
 
         // Стол закрывает кота по пояс: поверх кота ещё раз рисуем низ фона.
-        self.kot.narisovat(h, KORZINA_X - 10.0, 745.0, 1.08, false);
+        let zerkalno = self.vlevo && self.kot.dvizhenie() == TYANETSYA;
+        let kot_y = KOT.1 + NAKLON * self.naklon;
+        self.kot.narisovat(h, self.kot_x, kot_y, KOT_K, zerkalno);
         h.kartinka(
             &fon.opora(0.5, 1.0)
                 .kusok([0.0, STOL_NA_FONE, 1.0, 1.0 - STOL_NA_FONE]),
@@ -196,18 +280,21 @@ impl Stsena {
                 );
             }
             Faza::Ubiraet { mesto, ostalos } => {
-                let d = plavno(dolya(ostalos));
-                let (x, y) = duga(mesto, KORZINA_X, KORZINA_Y - 26.0, d, 120.0);
-                // У самой корзины пирожок скрывается в ней.
-                let vidimost = ((1.0 - d) * 5.0).min(1.0);
+                let d = dolya(ostalos);
+                // Пока лапа тянется, пирожок опускается на дощечку лицом вверх.
+                let lezhit = (1.0 - d / DOTYANULSYA).max(0.0);
+                let povorot = bok.round() + (bok - bok.round()) * lezhit;
+                let (x, y, razmer) = v_lape(mesto, d);
+                // Над корзиной кот его отпускает, и пирожок скрывается в ней.
+                let p = ((d - OTPUSTIL) / (1.0 - OTPUSTIL)).clamp(0.0, 1.0);
                 pirozhok(
                     h,
                     x,
-                    y - vysota * (1.0 - d),
-                    PIROZHOK * (1.0 - 0.6 * d),
-                    bok + d,
+                    y + (KORZINA_Y - 20.0 - y) * p * p - vysota * lezhit,
+                    PIROZHOK * (razmer - 0.2 * p),
+                    povorot,
                     1.0,
-                    vidimost,
+                    ((1.0 - p) * 3.0).min(1.0),
                 );
             }
             _ => {}
@@ -217,6 +304,28 @@ impl Stsena {
             obshchee::bryzgi(h, x, y, 170.0, self.lyog_nazad / 0.8);
         }
     }
+}
+
+/// Какую часть дороги до корзины кот прошёл с пирожком. `d`: доля уборки.
+fn nesyot(d: f32) -> f32 {
+    plavno((d - DOTYANULSYA) / (OTPUSTIL - DOTYANULSYA))
+}
+
+/// Наклон кота в доле уборки `d`: наклонился, взял, выпрямился.
+fn naklon_pri_uborke(d: f32) -> f32 {
+    plavno(d / DOTYANULSYA) * (1.0 - plavno((d - DOTYANULSYA) / 0.16))
+}
+
+/// Пирожок, который убирает кот: лежит на столе, потом едет вместе с лапой.
+/// Середина и размер в доле уборки `d`.
+fn v_lape(mesto: u8, d: f32) -> (f32, f32, f32) {
+    let x = MESTO_X[usize::from(mesto)] as f32;
+    let vverh = 1.0 - naklon_pri_uborke(d.max(DOTYANULSYA));
+    (
+        x + (KORZINA_X - x) * nesyot(d),
+        MESTO_Y as f32 + PIROZHOK_NIZHE - (NAKLON + 60.0) * vverh,
+        1.0 - 0.35 * plavno((d - DOTYANULSYA) / 0.2),
+    )
 }
 
 /// Готовый пирожок подпрыгивает и показывает румяные бока. Что с ним через

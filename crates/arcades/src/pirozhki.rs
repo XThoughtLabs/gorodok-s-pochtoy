@@ -63,7 +63,7 @@ impl Default for Chisla {
             zhdyot: [480, 420, 360],
             sam_cherez: 90,
             polet: 45,
-            uborka: 75,
+            uborka: 120,
             nachalo: 60,
             promahov_do_pomoshchi: 3,
         }
@@ -90,7 +90,7 @@ impl Chisla {
                 "zhdyot_3" => c.zhdyot[2] = t(60, 3600),
                 "sam_cherez" => c.sam_cherez = t(1, 600),
                 "polet" => c.polet = t(1, 600),
-                "uborka" => c.uborka = t(1, 600),
+                "uborka" => c.uborka = t(60, 600),
                 "nachalo" => c.nachalo = t(0, 600),
                 "promahov_do_pomoshchi" => c.promahov_do_pomoshchi = t(1, 10),
                 _ => return false,

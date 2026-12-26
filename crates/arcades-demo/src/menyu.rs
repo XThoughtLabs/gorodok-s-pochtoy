@@ -151,7 +151,7 @@ fn znachok(h: &mut Chast, nomer: usize, kod: &str, vremya: f32) {
                 &mut chast,
                 0.0,
                 kachaetsya,
-                &Geroy::novyy("drakonchik").spustya(vremya),
+                &Geroy::novyy("drakonchik").v_dvizhenii(shar::DERZHITSYA, vremya),
             );
             h.kartinka(&Kartinka::nova("obshchee/svet.png", 120.0, -60.0, 190.0));
             h.kartinka(&Kartinka::nova("shar/iskra.png", 120.0, -60.0, 100.0).k((vremya * 1.5).cos(), 1.0));

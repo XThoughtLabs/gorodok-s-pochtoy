@@ -1,6 +1,7 @@
 //! Картинки и герои пробного запуска: чтение и рисование поверх общего набора.
 
 use arcades_view::holst::{Holst, Kartinka, Kukla, Tsvet};
+use arcades_view::resursy::fayl_kukly;
 use kit::assets::load_texture;
 use kit::gfx::{Painter, PuppetSprite};
 use kit::puppet::Placement;
@@ -17,10 +18,10 @@ pub struct Kartinki {
 }
 
 impl Kartinki {
-    /// Начинает читать картинки (пути от `assets/arcades`) и героев. Герои и
+    /// Начинает читать картинки (пути от `assets/arcades`) и кукол. Куклы и
     /// картинки читаются сразу в несколько рядов: на странице в браузере
     /// каждый файл это отдельный запрос.
-    pub fn zagruzit(&self, kartinki: &[&'static str], geroi: &[&'static str]) -> Vec<Coroutine<()>> {
+    pub fn zagruzit(&self, kartinki: &[&'static str], kukly: &[&'static str]) -> Vec<Coroutine<()>> {
         const RYADOV: usize = 6;
         let mut ryady: Vec<Vec<&'static str>> = vec![Vec::new(); RYADOV];
         for (i, kod) in kartinki.iter().enumerate() {
@@ -45,10 +46,10 @@ impl Kartinki {
                 })
             })
             .collect();
-        chtenie.extend(geroi.iter().map(|&imya| {
+        chtenie.extend(kukly.iter().map(|&imya| {
             let sklad = self.geroi.clone();
             start_coroutine(async move {
-                match PuppetSprite::load(&format!("geroi/{imya}/kukla.json")).await {
+                match PuppetSprite::load(&fayl_kukly(imya)).await {
                     Ok(g) => {
                         if let Ok(mut s) = sklad.lock() {
                             s.insert(imya.to_string(), Arc::new(g));

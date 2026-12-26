@@ -111,7 +111,7 @@ fn predel_shagov_dostizhim() {
 fn predel_veren_pri_kraynih_chislah() {
     let nabory = [
         "tsel = 5\nvypechka_ot_1 = 1200\nvypechka_ot_2 = 1200\nvypechka_ot_3 = 1200\nzhdyot_1 = 3600\nzhdyot_2 = 3600\nzhdyot_3 = 3600\nsam_cherez = 600\npolet = 600\nuborka = 600\nnachalo = 600\npromahov_do_pomoshchi = 10",
-        "tsel = 1\nvypechka_ot_1 = 1\nvypechka_ot_2 = 1\nvypechka_ot_3 = 1\nvypechka_do_1 = 1\nvypechka_do_2 = 1\nvypechka_do_3 = 1\nzhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 1\npolet = 1\nuborka = 1\nnachalo = 0\npromahov_do_pomoshchi = 1",
+        "tsel = 1\nvypechka_ot_1 = 1\nvypechka_ot_2 = 1\nvypechka_ot_3 = 1\nvypechka_do_1 = 1\nvypechka_do_2 = 1\nvypechka_do_3 = 1\nzhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 1\npolet = 1\nuborka = 60\nnachalo = 0\npromahov_do_pomoshchi = 1",
         // Помощь идёт дольше, чем ждёт обычный пирожок.
         "zhdyot_1 = 60\nzhdyot_2 = 60\nzhdyot_3 = 60\nsam_cherez = 600\npromahov_do_pomoshchi = 1",
     ];

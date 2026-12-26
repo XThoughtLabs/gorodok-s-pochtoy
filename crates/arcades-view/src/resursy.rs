@@ -43,10 +43,54 @@ pub const ZVUK_PODSKAZKI: &str = "podskazka";
 /// Хозяева аркад в том же порядке: имена папок в `assets/geroi`.
 pub const GEROI: [&str; 6] = ["belka", "drakonchik", "kot", "enot", "yozh", "lenivets"];
 
+/// Позы для аркад: движение героя и кукла из `assets/arcades`, у которой оно есть.
+/// Остальные движения есть у самих героев.
+pub const POZY: &[(&str, &str)] = &[
+    ("stoit-s-leykoy", "pozy/enot-s-leykoy"),
+    ("idyot-s-leykoy", "pozy/enot-s-leykoy"),
+    ("polivaet", "pozy/enot-s-leykoy"),
+    ("derzhit-klyuch", "pozy/yozh-krutit-klyuch"),
+    ("krutit-klyuch", "pozy/yozh-krutit-klyuch"),
+    ("krutit-klyuch-odin", "pozy/yozh-krutit-klyuch"),
+    ("tyanetsya", "pozy/kot-tyanetsya"),
+    ("derzhitsya", "pozy/drakonchik-derzhitsya"),
+    ("derzhitsya-paltsy", "pozy/drakonchik-derzhitsya"),
+    ("na-chetyryoh", "pozy/lenivets-na-chetyryoh"),
+    ("lezet-v-krovat", "pozy/lenivets-lezet-v-krovat"),
+    ("oy", "pozy/belka-oy"),
+];
+
+/// В какой кукле у героя это движение: в позе для аркад или в нём самом.
+pub fn kukla_dvizheniya(geroy: &'static str, dvizhenie: &str) -> &'static str {
+    POZY.iter()
+        .find(|(d, _)| *d == dvizhenie)
+        .map_or(geroy, |(_, kukla)| kukla)
+}
+
+/// Все куклы аркад: шестеро героев и их позы.
+pub fn kukly() -> Vec<&'static str> {
+    let mut vse = GEROI.to_vec();
+    for (_, kukla) in POZY {
+        if !vse.contains(kukla) {
+            vse.push(kukla);
+        }
+    }
+    vse
+}
+
+/// Описание куклы, путь от папки `assets`.
+pub fn fayl_kukly(kukla: &str) -> String {
+    let papka = if kukla.starts_with("pozy/") {
+        "arcades"
+    } else {
+        "geroi"
+    };
+    format!("{papka}/{kukla}/kukla.json")
+}
+
 /// Все картинки из `assets/arcades`, которые рисуют сцены.
 pub const KARTINKI: &[&str] = &[
     "karusel/fon.jpg",
-    "karusel/klyuch.png",
     "karusel/kolonna.png",
     "karusel/krysha.png",
     "karusel/loshadka-bok.png",

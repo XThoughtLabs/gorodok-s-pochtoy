@@ -113,7 +113,8 @@ impl Stsena {
         let dvizhenie = match (v.faza, v.posledniy) {
             (Faza::Konets, _) => Geroy::RAD,
             (Faza::Pauza(_), Some(i)) if i.poyman => Geroy::RAD,
-            (Faza::Pauza(_), Some(_)) => Geroy::MASHET,
+            // Орех упал мимо: белка хватается за голову.
+            (Faza::Pauza(_), Some(_)) => "oy",
             _ => Geroy::STOIT,
         };
         self.belka.delaet(dvizhenie, dt);

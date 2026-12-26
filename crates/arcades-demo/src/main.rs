@@ -17,7 +17,7 @@ mod zvuk;
 use arcades::muzyka::EV_MUZYKA;
 use arcades_view::holst::{Holst, Kartinka, Tsvet};
 use arcades_view::obshchee::{self, Tishina};
-use arcades_view::resursy::{Arkada, ARKADY, GEROI, KARTINKI, ZVUK_PODSKAZKI};
+use arcades_view::resursy::{kukly, Arkada, ARKADY, KARTINKI, ZVUK_PODSKAZKI};
 use arcades_view::zvuki::{kody_vseh_arkad, Ozvuchka, Tablitsa};
 use contract::rng::Xorshift32;
 use contract::{Event, Shape, Target, TargetId, Trigger, CANVAS_H, CANVAS_W};
@@ -377,7 +377,7 @@ async fn main() {
     let mut poryadok = KARTINKI.to_vec();
     poryadok.sort_by_key(|kod| *kod != ZVEZDA);
     let mut mesto = Mesto::Nachalo {
-        chtenie: kartinki.zagruzit(&poryadok, &GEROI),
+        chtenie: kartinki.zagruzit(&poryadok, &kukly()),
         proshlo: 0.0,
     };
     let mut stupen = 1u8;
@@ -391,7 +391,8 @@ async fn main() {
         let dt = if snimki.is_some() {
             1.0 / 60.0
         } else {
-            get_frame_time().min(0.25)
+            // Часы устройства могли перевести назад: время в игре назад не идёт.
+            get_frame_time().clamp(0.0, 0.25)
         };
         vremya += dt;
         if hudozhnik.begin() {

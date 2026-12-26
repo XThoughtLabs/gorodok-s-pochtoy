@@ -10,11 +10,12 @@ use arcades::shar::{self as ash, PoletNaShare};
 use arcades_view::holst::{Chast, Holst, Kartinka, Kukla, Tsvet, BELYY};
 use arcades_view::muzyka::Sloi;
 use arcades_view::obshchee::Tishina;
-use arcades_view::resursy::{self, Arkada, ARKADY, GEROI, KARTINKI};
+use arcades_view::resursy::{self, Arkada, ARKADY, GEROI, KARTINKI, POZY};
 use arcades_view::zvuki::{kody_vseh_arkad, Ozvuchka, Tablitsa};
 use arcades_view::{karusel, obshchee, orehopad, pirozhki, podushki, sad, shar};
 use contract::rng::Xorshift32;
 use contract::*;
+use kit::puppet::{Placement, Puppet};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -41,6 +42,25 @@ fn vysota_k_shirine(kod: &str) -> f32 {
         .unwrap_or_else(|| panic!("картинки {kod} нет в списке"))
 }
 
+/// Все куклы аркад из самих файлов.
+fn kukly() -> &'static HashMap<&'static str, Puppet> {
+    static KUKLY: OnceLock<HashMap<&str, Puppet>> = OnceLock::new();
+    KUKLY.get_or_init(|| {
+        resursy::kukly()
+            .into_iter()
+            .map(|imya| {
+                let json = std::fs::read_to_string(assets().join(resursy::fayl_kukly(imya)))
+                    .unwrap_or_else(|e| panic!("{imya}: {e}"));
+                let dannye = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{imya}: {e}"));
+                (
+                    imya,
+                    Puppet::new(dannye).unwrap_or_else(|e| panic!("{imya}: {e}")),
+                )
+            })
+            .collect()
+    })
+}
+
 /// Картинка на холсте: какая, где её точка опоры, рамка вокруг неё и видимость.
 #[derive(Clone, Debug)]
 struct Ris {
@@ -60,6 +80,21 @@ struct Geroy {
     x: f32,
     y: f32,
     vidimost: f32,
+    /// Видимые части: имя и углы на холсте с левого верхнего по часовой стрелке.
+    chasti: Vec<(String, [[f32; 2]; 4])>,
+    /// Сколько картинок нарисовано раньше.
+    posle_kartinok: usize,
+}
+
+impl Geroy {
+    /// Точка части на холсте: доли её ширины и высоты.
+    fn tochka(&self, chast: &str, u: f32, v: f32) -> Option<(f32, f32)> {
+        let (_, [a, b, _, d]) = self.chasti.iter().find(|c| c.0 == chast)?;
+        Some((
+            a[0] + (b[0] - a[0]) * u + (d[0] - a[0]) * v,
+            a[1] + (b[1] - a[1]) * u + (d[1] - a[1]) * v,
+        ))
+    }
 }
 
 /// Холст, который запоминает всё, что на нём нарисовали.
@@ -113,7 +148,29 @@ impl Holst for Zapis {
     }
     fn kukla(&mut self, k: &Kukla) {
         assert!([k.x, k.y, k.k, k.vremya].iter().all(|v| v.is_finite()));
+        let kukla = kukly()
+            .get(k.geroy)
+            .unwrap_or_else(|| panic!("куклы {} нет в списке", k.geroy));
+        assert!(
+            kukla.has_animation(k.dvizhenie),
+            "{}: нет движения {}",
+            k.geroy,
+            k.dvizhenie
+        );
+        let mesto = Placement {
+            x: k.x,
+            y: k.y,
+            scale: k.k,
+            flip: k.zerkalno,
+        };
+        let mut chasti = Vec::new();
+        kukla.quads(k.dvizhenie, k.vremya, &mesto, &mut chasti);
         self.geroi.push(Geroy {
+            chasti: chasti
+                .into_iter()
+                .map(|q| (kukla.data().parts[q.part].name.clone(), q.corners))
+                .collect(),
+            posle_kartinok: self.kartinki.len(),
             imya: k.geroy.to_string(),
             dvizhenie: k.dvizhenie.to_string(),
             x: k.x,
@@ -405,13 +462,187 @@ fn stseny_risuyut_vsyu_igru_i_vsemi_kartinkami() {
         }
     }
     assert_eq!(fayly, spisok, "в папке и в списке разные файлы");
-    // У каждого героя есть такое движение.
+    // Герои и все их позы нарисованы, и ни одно движение позы не забыто.
     let geroi: BTreeSet<&str> = vstretilos.dvizheniya.iter().map(|d| d.0.as_str()).collect();
-    assert_eq!(geroi, GEROI.into_iter().collect());
-    for (imya, dvizhenie) in &vstretilos.dvizheniya {
-        let kukla = std::fs::read_to_string(assets().join("geroi").join(imya).join("kukla.json")).unwrap();
-        assert!(kukla.contains(&format!("\"{dvizhenie}\"")), "{imya}: {dvizhenie}");
+    assert_eq!(geroi, resursy::kukly().into_iter().collect());
+    for (dvizhenie, kukla) in POZY {
+        let para = (kukla.to_string(), dvizhenie.to_string());
+        assert!(vstretilos.dvizheniya.contains(&para), "{para:?} не встретилось");
     }
+}
+
+/// Позы лежат в папке целиком: каждая часть есть, её размер тот, что в описании,
+/// лишних файлов и движений нет, а герой позы это герой аркады.
+#[test]
+fn pozy_lezhat_v_papke_tselikom() {
+    let papka = assets().join("arcades/pozy");
+    let papki: BTreeSet<String> = std::fs::read_dir(&papka)
+        .unwrap()
+        .map(|p| format!("pozy/{}", p.unwrap().file_name().to_string_lossy()))
+        .collect();
+    let spisok: BTreeSet<String> = POZY.iter().map(|(_, k)| k.to_string()).collect();
+    assert_eq!(papki, spisok);
+    for imya in &spisok {
+        let kukla = kukly()[imya.as_str()].data();
+        assert!(
+            GEROI.iter().any(|g| imya.starts_with(&format!("pozy/{g}-"))),
+            "{imya}"
+        );
+        let gde = assets().join("arcades").join(imya);
+        let mut fayly: BTreeSet<String> = std::fs::read_dir(&gde)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(fayly.remove("kukla.json"));
+        for p in &kukla.parts {
+            let (w, h) = image::image_dimensions(gde.join(&p.file)).unwrap();
+            assert_eq!((w as f32, h as f32), (p.w, p.h), "{imya}/{}", p.file);
+        }
+        assert_eq!(fayly, kukla.parts.iter().map(|p| p.file.clone()).collect());
+        let est: BTreeSet<&str> = kukla.animations.keys().map(String::as_str).collect();
+        let nado = POZY.iter().filter(|(_, k)| k == imya).map(|(d, _)| *d).collect();
+        assert_eq!(est, nado, "{imya}");
+    }
+}
+
+/// Лапы, лейка и пальцы там, где их видит ребёнок: пальцы дракончика на краю
+/// корзины и поверх него, вода течёт из носика лейки на куст.
+#[test]
+fn pozy_shodyatsya_s_predmetami() {
+    // Край корзины под каждой рукой: самая верхняя видимая точка борта.
+    let mut z = Zapis::default();
+    let geroy = obshchee::Geroy::novyy("drakonchik");
+    for kadr in 0..48 {
+        let geroy = geroy.v_dvizhenii(shar::DERZHITSYA, kadr as f32 / 24.0);
+        z = Zapis::default();
+        shar::shar_s_drakonchikom(&mut z, 900.0, 500.0, &geroy);
+        let mut t = Tselikom::default();
+        shar::shar_s_drakonchikom(&mut t, 900.0, 500.0, &geroy);
+        let bort = t.0.iter().find(|k| k.kod == "shar/shar-pered.png").unwrap();
+        let bort = vidimye_tochki(bort);
+        let paltsy = z.geroi.last().unwrap();
+        assert_eq!(paltsy.chasti.len(), 3, "две кисти и пустая голова");
+        for kist in ["palcy_l", "palcy_r"] {
+            let (x, y) = paltsy.tochka(kist, 0.5, 0.5).unwrap();
+            let kray = bort
+                .iter()
+                .filter(|b| (b.0 - x).abs() < 3.0)
+                .map(|b| b.1)
+                .fold(f32::MAX, f32::min);
+            assert!((y - kray).abs() < 14.0, "{kist}: {y}, край {kray}");
+        }
+    }
+    assert_eq!(z.geroi.len(), 2);
+    assert_eq!(z.geroi[0].posle_kartinok, 1, "дракончик за передним краем");
+    assert_eq!(z.geroi[1].posle_kartinok, 2, "пальцы поверх края");
+
+    for zerno in 1..=6u32 {
+        let mut rng = Xorshift32::new(zerno);
+        let mut g = PoleySad::new();
+        g.start((zerno % 3 + 1) as u8, "", &mut rng);
+        let mut stsena = sad::Stsena::default();
+        let mut lil = 0;
+        while g.status() == Status::Running {
+            if let (Some(id), 0) = (g.hint(), rng.below(30)) {
+                g.act(Action::Target(id), &mut rng);
+            }
+            g.step(&mut rng);
+            stsena.obnovit(g.view(), 1.0 / 60.0);
+            if g.status() != Status::Running {
+                break;
+            }
+            let mut z = Zapis::default();
+            stsena.narisovat(&mut z, g.view(), 0.0);
+            // Лейка всегда в лапах, второй такой же рядом нет.
+            let enot = &z.geroi[0];
+            assert_eq!(z.geroi.len(), 1);
+            assert_eq!(z.s_kodom("sad/leyka.png").count(), 0);
+            let nosik = enot.tochka("leyka", 0.963, 0.663).expect("лейка в лапах");
+            let asd::Faza::Polivaet { kust, .. } = g.view().faza else {
+                continue;
+            };
+            let kaplya = z.s_kodom("sad/kaplya.png").find(|k| k.tsvet.a > 0.9);
+            if let Some(kaplya) = kaplya {
+                lil += 1;
+                let daleko = (kaplya.x - nosik.0).hypot(kaplya.y - nosik.1);
+                assert!(daleko < 24.0, "вода в {daleko} точках от носика");
+                let (kx, ky) = asd::mesta(g.view().kustov)[usize::from(kust)];
+                let r = (nosik.0 - kx as f32).hypot(nosik.1 - ky as f32);
+                assert!(r < asd::KUST_R as f32, "носик не над кустом: {r}");
+            }
+        }
+        assert!(lil > 100, "енот лил воду");
+        // Все кусты расцвели: лейка стоит на траве, лапы свободны.
+        for _ in 0..30 {
+            stsena.obnovit(g.view(), 1.0 / 60.0);
+        }
+        let mut z = Zapis::default();
+        stsena.narisovat(&mut z, g.view(), 0.0);
+        assert!(z.geroi[0].tochka("leyka", 0.5, 0.5).is_none());
+        let leyka = z.s_kodom("sad/leyka.png").next().expect("лейка на траве");
+        let enot = &z.geroi[0];
+        assert!((leyka.x - enot.x).abs() < 130.0 && (leyka.y - enot.y).abs() < 20.0);
+    }
+}
+
+/// Остывший пирожок забирает кот: сам пирожок едет вместе с его лапой, кот не
+/// прыгает и возвращается на место.
+#[test]
+fn ostyvshiy_pirozhok_zabiraet_kot() {
+    let mut mesta = BTreeSet::new();
+    for zerno in 1..=12u32 {
+        let mut rng = Xorshift32::new(zerno);
+        let mut g = Pirozhki::new();
+        g.start((zerno % 3 + 1) as u8, "", &mut rng);
+        let mut stsena = pirozhki::Stsena::default();
+        let mut bylo: Option<(f32, f32)> = None;
+        let mut nyos = 0;
+        for shag in 0..4000 {
+            // Иногда ребёнок успевает в последний миг, когда кот уже крадётся.
+            if let ap::Faza::Gotov { ostalos: 40, .. } = g.view().faza {
+                if let (0, Some(id)) = (rng.below(2), g.hint()) {
+                    g.act(Action::Target(id), &mut rng);
+                }
+            }
+            g.step(&mut rng);
+            stsena.obnovit(g.view(), 1.0 / 60.0);
+            let mut z = Zapis::default();
+            stsena.narisovat(&mut z, g.view(), 0.0);
+            let kot = &z.geroi[0];
+            if let Some(b) = bylo {
+                let proshyol = (kot.x - b.0).hypot(kot.y - b.1);
+                assert!(
+                    proshyol < 16.0,
+                    "зерно {zerno}, шаг {shag}: кот прыгнул на {proshyol}"
+                );
+            }
+            bylo = Some((kot.x, kot.y));
+            let ap::Faza::Ubiraet { mesto, ostalos } = g.view().faza else {
+                continue;
+            };
+            let proshlo = g.view().faza_vsego - ostalos;
+            // Взял пирожок и донёс его до самой корзины.
+            let dolya = proshlo as f32 / g.view().faza_vsego as f32;
+            if (0.2..0.84).contains(&dolya) {
+                let pirozhok = z
+                    .kartinki
+                    .iter()
+                    .rfind(|r| r.kod == pirozhki::RUMYANYY)
+                    .expect("пирожок в лапе");
+                let (x, y) = kot.tochka("ruka_tyanetsya", 0.84, 0.75).expect("лапа видна");
+                let daleko = (pirozhok.x - x).hypot(pirozhok.y - y);
+                assert!(daleko < 115.0, "место {mesto}, шаг {proshlo}: лапа в {daleko}");
+                if dolya > 0.82 {
+                    let do_korziny = (pirozhok.x - pirozhki::KORZINA_X).abs();
+                    assert!(do_korziny < 10.0, "до корзины ещё {do_korziny}");
+                }
+                mesta.insert(mesto);
+                nyos += 1;
+            }
+        }
+        assert!(nyos > 0 || zerno % 2 == 0);
+    }
+    assert_eq!(mesta.len(), 3, "кот дотянулся до каждого места");
 }
 
 fn proverit_ramki(z: &Zapis, gde: &str) {
@@ -700,6 +931,7 @@ fn oreh_i_korzinka_narisovany_tam_gde_po_pravilam() {
                 );
             }
             if i.poyman {
+                assert_eq!(z.geroi[0].dvizhenie, obshchee::Geroy::RAD, "белка рада");
                 assert_eq!(
                     orehi.len(),
                     lezhit,
@@ -708,6 +940,7 @@ fn oreh_i_korzinka_narisovany_tam_gde_po_pravilam() {
                 poymano += 1;
             } else {
                 let o = orehi.last().expect("упущенный орех нарисован");
+                assert_eq!(z.geroi[0].dvizhenie, "oy", "белка огорчилась");
                 let kolonka = orehopad::seredina_kolonki(i.kolonka);
                 // Он падает в своей колонке и откатывается недалеко.
                 assert!((0.0..=100.0).contains(&(o.x - kolonka)), "зерно {zerno}");
@@ -886,10 +1119,16 @@ fn predmety_narisovany_vnutri_svoih_zon() {
     let mut t = Tselikom::default();
     karusel::Stsena::default().narisovat(&mut t, g.view(), 0.4);
     let zona = g.targets()[0].shape;
-    for kod in ["karusel/klyuch.png", "karusel/shesterenka.png"] {
-        let k = t.0.iter().find(|k| k.kod == kod).expect("нарисован");
-        for (x, y) in vidimye_tochki(k) {
-            assert!(zona.contains(x, y, DOPUSK), "{kod}: точка ({x}, {y})");
+    let k = t.0.iter().find(|k| k.kod == "karusel/shesterenka.png").unwrap();
+    for (x, y) in vidimye_tochki(k) {
+        assert!(zona.contains(x, y, DOPUSK), "шестерёнка: точка ({x}, {y})");
+    }
+    let mut z = Zapis::default();
+    karusel::Stsena::default().narisovat(&mut z, g.view(), 0.4);
+    for chast in ["klyuch_ruchka", "klyuch_sterzhen"] {
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let (x, y) = z.geroi[0].tochka(chast, u, v).expect("ключ в лапах");
+            assert!(zona.contains(x, y, DOPUSK), "{chast}: точка ({x}, {y})");
         }
     }
     let mut g = PoPodushkam::new();
@@ -1202,62 +1441,142 @@ fn loshadki_edut_vperyod_golovoy() {
     assert_eq!(vidy.len(), 3);
 }
 
-/// Ключ на рисунке делает столько четвертей оборота, сколько раз его
-/// повернули, и никогда не крутится назад. После конца игры карусель докатывается.
+/// Ёж поворачивает ключ столько раз, сколько велят правила, и держит его обеими
+/// лапами; шестерёнка никогда не крутится назад. После конца игры карусель
+/// докатывается, а ключ остаётся в шестерёнке.
 #[test]
-fn klyuch_i_karusel_dvizhutsya_tolko_vperyod() {
+fn yozh_krutit_klyuch_stolko_raz_skolko_nado() {
     let mut rng = Xorshift32::new(3);
     let mut g = ZavediKarusel::new();
     g.start(1, "krugov = 3", &mut rng);
     let mut stsena = karusel::Stsena::default();
-    let ugol = |stsena: &karusel::Stsena, g: &ZavediKarusel| {
-        let mut t = Tselikom::default();
-        stsena.narisovat(&mut t, g.view(), 0.0);
-        let u = |kod| t.0.iter().find(|k| k.kod == kod).unwrap().ugol;
-        (u("karusel/klyuch.png"), -u("karusel/shesterenka.png"))
-    };
-    let mut bylo = ugol(&stsena, &g);
+    let mut shesterenka = 0.0;
+    let mut povorotov = 0;
+    // Ключ виден ребром: это середина поворота.
+    let mut rebrom = false;
     let mut pomogal = false;
     let mut posle = 0;
     let mut shag = 0;
     while posle < 600 {
         shag += 1;
-        if shag % 100 == 50 && shag < 200 {
+        if shag % 100 == 50 && shag < 300 {
             g.act(Action::Target(ak::KLYUCH), &mut rng);
         }
         g.step(&mut rng);
         stsena.obnovit(g.view(), 1.0 / 60.0);
-        let stalo = ugol(&stsena, &g);
+        let mut t = Tselikom::default();
+        stsena.narisovat(&mut t, g.view(), 0.0);
+        let k = t.0.iter().find(|k| k.kod == "karusel/shesterenka.png").unwrap();
         assert!(
-            stalo.0 >= bylo.0 && stalo.1 >= bylo.1 - 0.001,
-            "шаг {shag}: {bylo:?} {stalo:?}"
+            -k.ugol >= shesterenka - 0.001,
+            "шаг {shag}: шестерёнка пошла назад"
         );
-        assert!(stalo.0 - bylo.0 < 0.5, "ключ не прыгает");
-        if shag % 100 == 49 && g.view().bez_nazhatiy > 40 {
-            // К следующему нажатию ключ уже довернулся.
-            let nado = g.view().povorotov as f32 * std::f32::consts::FRAC_PI_2;
-            assert!(
-                (stalo.0 - nado).abs() < 0.02,
-                "шаг {shag}: {} вместо {nado}",
-                stalo.0
-            );
+        if posle == 20 {
+            assert!(-k.ugol > shesterenka, "после конца карусель ещё катится");
         }
-        if g.view().yozh && g.view().bez_nazhatiy < 60 && g.status() == Status::Running {
-            // Ключ крутит ёж, и это видно.
-            let mut z = Zapis::default();
-            stsena.narisovat(&mut z, g.view(), 0.0);
-            assert_eq!(z.geroi[0].dvizhenie, obshchee::Geroy::MASHET);
-            pomogal = true;
+        shesterenka = -k.ugol;
+        let os = (k.x, k.y);
+
+        let mut z = Zapis::default();
+        stsena.narisovat(&mut z, g.view(), 0.0);
+        let klyuchi: Vec<_> = z
+            .geroi
+            .iter()
+            .filter(|g| g.tochka("klyuch_ruchka", 0.5, 0.5).is_some())
+            .collect();
+        assert_eq!(klyuchi.len(), 1, "шаг {shag}: ключ ровно один");
+        let klyuch = klyuchi[0];
+        let t = |u, v| klyuch.tochka("klyuch_ruchka", u, v).unwrap();
+        let vysota = t(0.5, 1.0).1 - t(0.5, 0.0).1;
+        if (vysota < 90.0) != rebrom {
+            rebrom = !rebrom;
+            povorotov += u32::from(rebrom);
+        }
+        // Стержень доходит до середины шестерёнки.
+        let konets = klyuch.tochka("klyuch_sterzhen", 1.0, 0.5).unwrap();
+        assert!(
+            (konets.0 - os.0).hypot(konets.1 - os.1) < 12.0,
+            "{konets:?} {os:?}"
+        );
+        if shag % 100 == 49 && g.view().bez_nazhatiy > 40 {
+            assert_eq!(povorotov, g.view().povorotov, "шаг {shag}");
+        }
+        if klyuch.dvizhenie == "krutit-klyuch" {
+            // Кулаки на ушках ключа всё время, пока ключ не ребром.
+            let (levyy, pravyy) = (
+                klyuch.tochka("ruka_blizhnyaya", 0.87, 0.5).unwrap(),
+                klyuch.tochka("ruka_dalnyaya", 0.81, 0.78).unwrap(),
+            );
+            let (x, _) = t(0.5, 0.5);
+            assert!((levyy.0 - x).abs() < 60.0 && (pravyy.0 - x).abs() < 60.0);
+            pomogal |= g.view().yozh;
         }
         if g.status() != Status::Running {
             posle += 1;
-            if posle == 20 {
-                assert!(stalo.1 > bylo.1, "после конца карусель ещё катится");
-            }
         }
-        bylo = stalo;
     }
-    assert!(pomogal);
+    assert!(pomogal, "ёж сам взялся за ключ");
+    let mut z = Zapis::default();
+    stsena.narisovat(&mut z, g.view(), 0.0);
+    assert_eq!(z.geroi[0].dvizhenie, obshchee::Geroy::RAD);
+    assert_eq!(z.geroi[1].dvizhenie, "krutit-klyuch-odin");
+}
+
+/// Частые удары не теряются: ёж показывает каждый поворот и не отстаёт.
+#[test]
+fn yozh_dogonyaet_chastye_nazhatiya() {
+    let mut rng = Xorshift32::new(3);
+    let mut g = ZavediKarusel::new();
+    g.start(1, "", &mut rng);
+    let mut stsena = karusel::Stsena::default();
+    let (mut povorotov, mut rebrom) = (0, false);
+    for shag in 0..400 {
+        if shag < 300 && shag % 12 == 0 {
+            g.act(Action::Target(ak::KLYUCH), &mut rng);
+        }
+        g.step(&mut rng);
+        stsena.obnovit(g.view(), 1.0 / 60.0);
+        let mut z = Zapis::default();
+        stsena.narisovat(&mut z, g.view(), 0.0);
+        let t = |v| z.geroi.last().unwrap().tochka("klyuch_ruchka", 0.5, v).unwrap().1;
+        if (t(1.0) - t(0.0) < 90.0) != rebrom {
+            rebrom = !rebrom;
+            povorotov += u32::from(rebrom);
+        }
+        assert!(povorotov + 4 >= g.view().povorotov, "шаг {shag}: ёж отстал");
+    }
+    assert!(povorotov >= 20);
+    assert_eq!(povorotov, g.view().povorotov);
+}
+
+/// Часы устройства могут перевести назад: сцена от этого не падает и не едет назад.
+#[test]
+fn vremya_nazad_stsenu_ne_lomaet() {
+    macro_rules! proverit {
+        ($igra:expr, $stsena:ty) => {{
+            let mut rng = Xorshift32::new(5);
+            let mut g = $igra;
+            g.start(2, "", &mut rng);
+            let mut stsena = <$stsena>::default();
+            for shag in 0..3000 {
+                if let (0, Some(id)) = (shag % 200, g.hint()) {
+                    g.act(Action::Target(id), &mut rng);
+                }
+                g.step(&mut rng);
+                let do_etogo = stsena.clone();
+                stsena.obnovit(g.view(), -0.5);
+                stsena.narisovat(&mut Zapis::default(), g.view(), 0.0);
+                stsena = do_etogo;
+                stsena.obnovit(g.view(), 1.0 / 60.0);
+            }
+        }};
+    }
+    proverit!(Orehopad::new(), orehopad::Stsena);
+    proverit!(PoletNaShare::new(), shar::Stsena);
+    proverit!(Pirozhki::new(), pirozhki::Stsena);
+    proverit!(PoleySad::new(), sad::Stsena);
+    proverit!(ZavediKarusel::new(), karusel::Stsena);
+    proverit!(PoPodushkam::new(), podushki::Stsena);
 }
 
 /// Светится ровно та подушка, которой ждут правила; ленивец стоит там, где по
@@ -1296,6 +1615,23 @@ fn lenivets_i_podushki_narisovany_tam_gde_po_pravilam() {
                     assert!(shag < 25.0, "зерно {zerno}: прыжок на {shag}");
                 }
                 bylo = Some((l.x, l.y));
+                // Он поверх подушки, на которой стоит, с которой уходит и на
+                // которую идёт.
+                let mut ego: Vec<usize> = (v.sobrano as usize).checked_sub(1).into_iter().collect();
+                if let Faza::Idyot { podushka, .. } = v.faza {
+                    ego.push(usize::from(podushka));
+                }
+                for k in ego {
+                    let sloy = z
+                        .kartinki
+                        .iter()
+                        .rposition(|r| r.kod.starts_with("podushki/podushka") && r.x == mesto(k).0)
+                        .unwrap();
+                    assert!(
+                        sloy < l.posle_kartinok,
+                        "зерно {zerno}: подушка {k} поверх ленивца"
+                    );
+                }
                 if let Faza::Zhdyot { .. } = v.faza {
                     let zhdyom = if v.sobrano == 0 {
                         podushki::U_OKNA

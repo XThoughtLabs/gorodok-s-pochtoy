@@ -40,6 +40,8 @@ dependencies = [
  "arcades",
  "contract",
  "image",
+ "kit",
+ "serde_json",
 ]
 
 [[package]]

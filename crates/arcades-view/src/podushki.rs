@@ -12,8 +12,17 @@ pub const V_KROVATI: (f32, f32) = (1545.0, 640.0);
 /// Ширина подушки и насколько она сплющена: подушка лежит на полу.
 const PODUSHKA: f32 = 232.0;
 const LEZHIT: f32 = 0.6;
-/// Какую часть последнего отрезка ленивец лезет в кровать, потом ложится.
-const ZALEZAET: f32 = 0.7;
+/// Где ленивец встаёт на задние лапы и кладёт передние на край кровати.
+pub const U_KROVATI: (f32, f32) = (1361.0, 890.0);
+/// Где он уже в кровати, прежде чем ляжет.
+const V_POSTELI: (f32, f32) = (V_KROVATI.0 - 80.0, V_KROVATI.1 + 40.0);
+/// Какие доли последнего отрезка: дошёл до кровати, полез, лёг.
+const DOSHYOL: f32 = 0.35;
+const POLEZ: f32 = 0.55;
+const ZALEZAET: f32 = 0.78;
+/// Как ленивец движется: по полу и подушкам на четвереньках, потом в кровать.
+const POLZYOT: &str = "na-chetyryoh";
+const LEZET: &str = "lezet-v-krovat";
 pub const PODUSHKA_KOD: &str = "podushki/podushka-pered.png";
 /// Собранная подушка в счёте: тёплая, как та, что светилась.
 const SOBRANA: Tsvet = Tsvet::rgb(255, 205, 96);
@@ -99,7 +108,9 @@ impl Stsena {
         self.lyog_nazad = if lyog { self.lyog_nazad + dt } else { 0.0 };
         match v.faza {
             // Ленивец никуда не торопится.
-            Faza::Idyot { .. } | Faza::VKrovat { .. } => self.lenivets.delaet(Geroy::IDYOT, dt * 0.7),
+            Faza::Konets => self.lenivets.delaet(LEZET, dt),
+            Faza::VKrovat { .. } if dolya(v) > DOSHYOL => self.lenivets.delaet(LEZET, dt),
+            Faza::Idyot { .. } | Faza::VKrovat { .. } => self.lenivets.delaet(POLZYOT, dt * 1.2),
             _ if self.vstal_nazad < 1.2 => self.lenivets.delaet(Geroy::RAD, dt * 0.8),
             _ => self.lenivets.delaet(Geroy::STOIT, dt),
         }
@@ -127,23 +138,39 @@ impl Stsena {
         let (x, y) = match v.faza {
             Faza::Idyot { podushka, .. } => {
                 let (kx, ky) = mesto(usize::from(podushka));
-                put(otkuda, (kx, ky + 12.0), dolya(v), 34.0)
+                put(otkuda, (kx, ky + 12.0), dolya(v), 20.0)
             }
-            Faza::VKrovat { .. } => put(otkuda, V_KROVATI, (dolya(v) / ZALEZAET).min(1.0), 150.0),
-            Faza::Konets => V_KROVATI,
+            Faza::VKrovat { .. } if dolya(v) < DOSHYOL => put(otkuda, U_KROVATI, dolya(v) / DOSHYOL, 0.0),
+            Faza::VKrovat { .. } => put(
+                U_KROVATI,
+                V_POSTELI,
+                (dolya(v) - POLEZ) / (ZALEZAET - POLEZ),
+                40.0,
+            ),
+            Faza::Konets => V_POSTELI,
             _ => otkuda,
         };
         // Ленивец лезет в кровать, а его тень остаётся на полу и тает.
         let ten = match v.faza {
-            Faza::VKrovat { .. } => (otkuda.1, 0.8 * (1.0 - dolya(v) / ZALEZAET * 2.0).max(0.0)),
-            Faza::Konets => (otkuda.1, 0.0),
+            Faza::VKrovat { .. } if dolya(v) > POLEZ => (
+                U_KROVATI.1,
+                0.8 * (1.0 - (dolya(v) - POLEZ) / (ZALEZAET - POLEZ) * 2.0).max(0.0),
+            ),
+            Faza::Konets => (U_KROVATI.1, 0.0),
             _ => (y, 0.8),
         };
         // Сначала дальний ряд подушек, потом ближний; ленивец поверх своей.
         let mut poryadok: Vec<(f32, Option<usize>)> = (0..(v.podushek as usize).min(PODUSHEK))
             .map(|k| (mesto(k).1, Some(k)))
             .collect();
-        poryadok.push((y + 1.0, None));
+        // Пока он идёт, он поверх обеих подушек: и той, с которой уходит, и той,
+        // на которую придёт.
+        let nizhe = match v.faza {
+            Faza::Idyot { podushka, .. } => otkuda.1.max(mesto(usize::from(podushka)).1),
+            Faza::VKrovat { .. } | Faza::Konets => otkuda.1,
+            _ => y,
+        };
+        poryadok.push((nizhe + 1.0, None));
         poryadok.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, kto) in poryadok {
             match kto {
@@ -159,7 +186,12 @@ impl Stsena {
     fn lenivets(&self, h: &mut dyn Holst, x: f32, y: f32, ten: (f32, f32), vremya: f32) {
         if self.spit < 1.0 {
             if ten.1 > 0.0 {
-                obshchee::ten(h, x, ten.0, 190.0, ten.1);
+                let shirina = if self.lenivets.dvizhenie() == POLZYOT {
+                    330.0
+                } else {
+                    190.0
+                };
+                obshchee::ten(h, x, ten.0, shirina, ten.1);
             }
             self.lenivets
                 .narisovat_vidno(h, x, y, LENIVETS, false, 2.0 - self.spit * 2.0);

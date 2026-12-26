@@ -3,7 +3,7 @@
 use crate::holst::{Holst, Kartinka, Tsvet, BELYY};
 use crate::obshchee::{self, dyhanie, Geroy};
 use arcades::karusel::{Faza, Vid, KLYUCH_X, KLYUCH_Y, KRUG};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{PI, TAU};
 
 /// Ось карусели на холсте и верх её картинки.
 const OS_X: f32 = 1130.0;
@@ -19,11 +19,21 @@ const KRAY_RX: f32 = 338.0;
 const KRAY_RY: f32 = 42.0;
 const OGONKOV: u8 = 14;
 
-const YOZH: (f32, f32) = (545.0, 1022.0);
-const SHESTERENKA: f32 = 316.0;
-const KLYUCH: f32 = 292.0;
-/// Во сколько секунд ключ поворачивается на четверть оборота.
-const POVOROT: f32 = 0.28;
+/// Ёж стоит боком и держит ключ обеими лапами, стержень ключа входит в
+/// середину шестерёнки.
+const YOZH: (f32, f32) = (599.0, 1050.0);
+const YOZH_K: f32 = 0.98;
+/// Ось ключа от ступней ежа, в точках холста.
+pub const OS_KLYUCHA: (f32, f32) = (162.5 * YOZH_K, -219.0 * YOZH_K);
+const SHESTERENKA: f32 = 372.0;
+/// За сколько секунд ёж поворачивает ключ и перехватывает его.
+const POVOROT: f32 = 0.55;
+/// В движении «крутит ключ» работа идёт между этими секундами, остальное покой.
+const RABOTA: (f32, f32) = (0.4, 2.2);
+/// Ёж держит ключ и ждёт; крутит; отпустил, и ключ виден без него.
+const DERZHIT: &str = "derzhit-klyuch";
+const KRUTIT: &str = "krutit-klyuch";
+const KLYUCH_ODIN: &str = "krutit-klyuch-odin";
 
 /// Лошадки одной породы, но разной масти.
 const MASTI: [Tsvet; 4] = [
@@ -37,7 +47,7 @@ const MASTI: [Tsvet; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stsena {
     yozh: Geroy,
-    /// Сколько четвертей оборота ключ уже показал.
+    /// Сколько поворотов ключа ёж уже показал; дробная часть это поворот в работе.
     klyuch: f32,
     /// Сколько карусель прокатилась после конца игры, в кругах, и с какой скоростью.
     dokat: f32,
@@ -53,7 +63,7 @@ pub struct Stsena {
 impl Default for Stsena {
     fn default() -> Self {
         Stsena {
-            yozh: Geroy::novyy("yozh"),
+            yozh: Geroy::novyy("yozh").v_dvizhenii(DERZHIT, 0.0),
             klyuch: 0.0,
             dokat: 0.0,
             skorost: 0.0,
@@ -82,9 +92,9 @@ impl Stsena {
             self.povorotov = v.povorotov;
             self.povorot_nazad = 0.0;
         }
-        // Ключ догоняет нажатия: при частых ударах крутится быстрее.
+        // Ёж догоняет нажатия: при частых ударах крутит быстрее.
         let ostalos = v.povorotov as f32 - self.klyuch;
-        self.klyuch += (ostalos * dt * 9.0).max(dt / POVOROT).min(ostalos.max(0.0));
+        self.klyuch += (ostalos * dt * 4.0).max(dt / POVOROT).min(ostalos.max(0.0));
         let polnaya = v.skorost as f32 / KRUG as f32 * 60.0;
         if v.faza == Faza::Konets {
             // Игра пройдена, а карусель ещё катится и плавно останавливается.
@@ -94,14 +104,15 @@ impl Stsena {
             self.dokat = 0.0;
             self.skorost = polnaya;
         }
-        let dvizhenie = match v.faza {
-            Faza::Konets => Geroy::RAD,
-            // Ёж сам взялся за ключ.
-            _ if v.yozh && v.bez_nazhatiy < 70 => Geroy::MASHET,
-            _ if v.uroven_skorosti() >= 4 => Geroy::RAD,
-            _ => Geroy::STOIT,
-        };
-        self.yozh.delaet(dvizhenie, dt);
+        let povorot = self.klyuch.fract();
+        if povorot > 0.0 {
+            let (s, po) = RABOTA;
+            self.yozh = self.yozh.v_dvizhenii(KRUTIT, s + (po - s) * povorot);
+        } else if v.faza == Faza::Konets {
+            self.yozh.delaet(Geroy::RAD, dt);
+        } else {
+            self.yozh.delaet(DERZHIT, dt);
+        }
     }
 
     pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
@@ -114,25 +125,25 @@ impl Stsena {
         // Круг проехали: над крышей разлетаются звёздочки.
         obshchee::bryzgi(h, OS_X, VERH_Y + 60.0, 300.0, self.krug_nazad / 0.9);
 
-        obshchee::ten(h, YOZH.0, YOZH.1 - 6.0, 320.0, 1.0);
-        self.yozh.narisovat(h, YOZH.0, YOZH.1, 0.98, false);
-        self.klyuch(h, krugov, vremya);
-    }
-
-    /// Шестерёнка и заводной ключ на ней.
-    fn klyuch(&self, h: &mut dyn Holst, krugov: f32, vremya: f32) {
+        // Шестерёнка манит: чуть дышит, а от нажатия вздрагивает.
         let (x, y) = (KLYUCH_X as f32, KLYUCH_Y as f32);
-        // Ключ манит: чуть дышит, а от нажатия вздрагивает.
         let t = self.povorot_nazad;
-        let k = 1.0 + 0.025 * dyhanie(vremya * 0.7) - 0.09 * (1.0 - t / 0.2).clamp(0.0, 1.0);
-        obshchee::ten(h, x, y + 148.0, 330.0, 1.0);
-        h.kartinka(&Kartinka::nova("karusel/shesterenka.png", x, y, SHESTERENKA).ugol(-krugov * TAU * 1.5));
+        let k = 1.0 + 0.02 * dyhanie(vremya * 0.7) - 0.05 * (1.0 - t / 0.2).clamp(0.0, 1.0);
+        obshchee::ten(h, x, y + 174.0, 380.0, 1.0);
         h.kartinka(
-            &Kartinka::nova("karusel/klyuch.png", x, y, KLYUCH)
+            &Kartinka::nova("karusel/shesterenka.png", x, y, SHESTERENKA)
                 .k(k, k)
-                .ugol(self.klyuch * FRAC_PI_2),
+                .ugol(-krugov * TAU * 1.5),
         );
-        obshchee::bryzgi(h, x, y, 210.0, t / 0.6);
+        obshchee::ten(h, YOZH.0, YOZH.1 - 6.0, 340.0, 1.0);
+        self.yozh.narisovat(h, YOZH.0, YOZH.1, YOZH_K, false);
+        if !matches!(self.yozh.dvizhenie(), DERZHIT | KRUTIT) {
+            // Ёж радуется и отпустил ключ: ключ остался в шестерёнке.
+            self.yozh
+                .v_dvizhenii(KLYUCH_ODIN, 0.0)
+                .narisovat(h, YOZH.0, YOZH.1, YOZH_K, false);
+        }
+        obshchee::bryzgi(h, YOZH.0 + OS_KLYUCHA.0, YOZH.1 + OS_KLYUCHA.1, 210.0, t / 0.6);
     }
 }
 

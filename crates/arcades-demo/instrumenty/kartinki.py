@@ -315,7 +315,8 @@ def shar():
     sohranit(umenshit(maskoy(ves, SHAR_PERED), 440), "shar/shar-pered.png")
     predmet("geroi/drakonchik/predmety/drakonchik-oblachko.png", "shar/oblako.png", 420, purpur=60)
     # У искорки берём только золотую середину: розовое сияние вокруг от фона.
-    im = otkryt("geroi/drakonchik/predmety/drakonchik-iskra.png")
+    # Исходник прежний: в очищенном сияние стало золотым, и от луча его не отличить.
+    im = otkryt("prezhnie/do-chistki-kaymy/geroi/drakonchik/predmety/drakonchik-iskra.png")
     a = np.asarray(im).astype(np.int32)
     zoloto = ((a[..., 1] - a[..., 2] - 24) * 255 // 40).clip(0, 255)
     alfa = np.minimum(zoloto, ((a[..., 0] - 170) * 255 // 40).clip(0, 255))
@@ -479,9 +480,12 @@ def karusel():
         im = snyat_purpur(list_.crop((x0, y0, x1, y1)), **kak)
         return obrezat(bez(im, *[[(x - x0, y - y0) for x, y in t] for t in lishnee]))
 
-    # Стержень ключа отрезан: ключ крутится вокруг своей середины.
-    sohranit(chast(1140, 35, 1480, 200, [(1284, 156), (1336, 156), (1336, 200), (1284, 200)]), "karusel/klyuch.png")
-    predmet("geroi/yozh/predmety/yozh-shesterenka.png", "karusel/shesterenka.png", 340)
+    # В середину шестерёнки входит стержень ключа: отверстие там тёмное.
+    im = obrezat(chistye_kraya(otkryt("geroi/yozh/predmety/yozh-shesterenka.png")))
+    gnezdo = Image.new("RGBA", im.size)
+    x, y, r = im.width / 2, im.height / 2, im.width * 0.13
+    ImageDraw.Draw(gnezdo).ellipse((x - r, y - r, x + r, y + r), fill=(52, 44, 42, 255))
+    sohranit(umenshit(Image.alpha_composite(gnezdo, im), 380), "karusel/shesterenka.png")
     # Лошадка с трёх сторон, все в одном росте; шест отдельно, он не подпрыгивает.
     pered = chast(
         1240, 285, 1370, 556, [(1295, 285), (1318, 285), (1318, 313), (1295, 313)],

@@ -71,7 +71,7 @@ impl Chisla {
                 "perehod_2" => c.perehod[1] = t(1, 600),
                 "perehod_3" => c.perehod[2] = t(1, 600),
                 "sam_cherez" => c.sam_cherez = t(60, 3600),
-                "v_krovat" => c.v_krovat = t(1, 600),
+                "v_krovat" => c.v_krovat = t(60, 600),
                 _ => return false,
             }
             true

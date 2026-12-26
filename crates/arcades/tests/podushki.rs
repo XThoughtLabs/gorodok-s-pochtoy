@@ -75,7 +75,7 @@ fn pri_lyubyh_kasaniyah_igra_konchaetsya_v_predel() {
 fn predel_veren_pri_kraynih_chislah() {
     for chisla in [
         "podushek = 5\nperehod_1 = 600\nperehod_2 = 600\nperehod_3 = 600\nsam_cherez = 3600\nv_krovat = 600",
-        "podushek = 1\nperehod_1 = 1\nperehod_2 = 1\nperehod_3 = 1\nsam_cherez = 60\nv_krovat = 1",
+        "podushek = 1\nperehod_1 = 1\nperehod_2 = 1\nperehod_3 = 1\nsam_cherez = 60\nv_krovat = 60",
     ] {
         for stupen in 1..=3u8 {
             for redkost in [1, 40, 900] {
@@ -245,7 +245,7 @@ fn chisla_iz_teksta() {
     assert_eq!((c.podushek, c.perehod), (3, [130, 100, 90]));
     // Вне пределов: ближайшее допустимое.
     let c = Chisla::iz_teksta("podushek = 9\nsam_cherez = 0\nv_krovat = 0\n").unwrap();
-    assert_eq!((c.podushek, c.sam_cherez, c.v_krovat), (5, 60, 1));
+    assert_eq!((c.podushek, c.sam_cherez, c.v_krovat), (5, 60, 60));
     // Опечатка: верные строки приняты, игра идёт, ядро получает номер строки.
     let mut g = PoPodushkam::new();
     let s = g.start(0, "podushek = 1\npodushki = 4\n", &mut Xorshift32::new(1));

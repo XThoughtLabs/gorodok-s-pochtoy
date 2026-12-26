@@ -11,9 +11,13 @@ const NA_ZEMLE: f32 = 245.0;
 /// это голова дракончика, искорку ловит он.
 const SHAR: f32 = 336.0;
 const OPORA: (f32, f32) = (0.5, 0.707);
-/// Дракончик: насколько его ступни ниже этой точки и какого он размера.
-const STUPNI: f32 = 133.0;
+/// Дракончик: где его ступни относительно этой точки и какого он размера. Так
+/// его пальцы ложатся на передний край корзины.
+const STUPNI: (f32, f32) = (6.0, 129.0);
 const DRAKONCHIK: f32 = 0.442;
+/// Держится за край корзины. Пальцы рисуются отдельно, поверх края.
+pub const DERZHITSYA: &str = "derzhitsya";
+const PALTSY: &str = "derzhitsya-paltsy";
 const ISKRA: f32 = 176.0;
 pub const ISKRA_KOD: &str = "shar/iskra.png";
 
@@ -34,7 +38,7 @@ pub struct Stsena {
 impl Default for Stsena {
     fn default() -> Self {
         Stsena {
-            drakonchik: Geroy::novyy("drakonchik"),
+            drakonchik: Geroy::novyy("drakonchik").v_dvizhenii(DERZHITSYA, 0.0),
             sobrano: 0,
             sobrana_nazad: 60.0,
             razmer: 0.0,
@@ -91,15 +95,12 @@ impl Stsena {
             (self.razmer, self.yarkost) = (0.0, 1.0);
         }
         let dvizhenie = match v.faza {
-            // Огонёк дракончика греет шар: на взлёте и пока он летит к искорке.
-            Faza::Vzlet(_)
-            | Faza::Iskra(Iskra {
-                sostoyanie: SostoyanieIskry::Nazhata { .. },
-                ..
-            }) => "pyhaet-ogonkom",
-            Faza::Konets | Faza::Posadka(_) => Geroy::RAD,
+            // Огонёк дракончика греет шар, и шар взлетает.
+            Faza::Vzlet(_) => "pyhaet-ogonkom",
+            Faza::Konets => Geroy::RAD,
             Faza::Pauza(_) if v.posledniy.is_some_and(|s| s.sobrana) => Geroy::RAD,
-            _ => Geroy::STOIT,
+            // Пока шар летит и плывёт, дракончик держится за край корзины.
+            _ => DERZHITSYA,
         };
         self.drakonchik.delaet(dvizhenie, dt);
     }
@@ -187,6 +188,12 @@ impl Stsena {
 pub fn shar_s_drakonchikom(h: &mut dyn Holst, x: f32, y: f32, drakonchik: &Geroy) {
     let shar = |kod| Kartinka::nova(kod, x, y, SHAR).opora(OPORA.0, OPORA.1);
     h.kartinka(&shar("shar/shar.png"));
-    drakonchik.narisovat(h, x + 6.0, y + STUPNI, DRAKONCHIK, false);
+    let (dx, dy) = (x + STUPNI.0, y + STUPNI.1);
+    drakonchik.narisovat(h, dx, dy, DRAKONCHIK, false);
     h.kartinka(&shar("shar/shar-pered.png"));
+    if drakonchik.dvizhenie() == DERZHITSYA {
+        drakonchik
+            .v_dvizhenii(PALTSY, drakonchik.vremya())
+            .narisovat(h, dx, dy, DRAKONCHIK, false);
+    }
 }

@@ -31,7 +31,7 @@ cp "$cel/wasm32-unknown-unknown/release/arcades-demo.wasm" "$kuda/"
 # Картинки аркад и герои лежат на странице так же, как в игре.
 rm -rf "$kuda/assets"
 mkdir -p "$kuda/assets/geroi"
-(cd ../../assets && find arcades \( -name '*.png' -o -name '*.jpg' \) -exec cp --parents '{}' "$kuda/assets/" \;)
+(cd ../../assets && find arcades \( -name '*.png' -o -name '*.jpg' -o -name 'kukla.json' \) -exec cp --parents '{}' "$kuda/assets/" \;)
 for geroy in belka drakonchik kot enot yozh lenivets; do
     cp -R "../../assets/geroi/$geroy" "$kuda/assets/geroi/"
 done

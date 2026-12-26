@@ -132,6 +132,7 @@ impl<'a> Kartinka<'a> {
 /// Герой игры в одном из своих движений.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kukla<'a> {
+    /// Герой или его поза: имя из `resursy::kukly`.
     pub geroy: &'a str,
     pub dvizhenie: &'a str,
     /// Сколько секунд идёт движение.

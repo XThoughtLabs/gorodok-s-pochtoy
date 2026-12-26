@@ -1,6 +1,7 @@
 //! Общие части сцен: подсказка, счёт, похвала, кнопка «назад», герой.
 
 use crate::holst::{Holst, Kartinka, Kukla, Tsvet};
+use crate::resursy::kukla_dvizheniya;
 use contract::Shape;
 
 /// Кнопка «назад» пробного запуска: круг в левом верхнем углу безопасной области.
@@ -264,13 +265,21 @@ impl Geroy {
         }
     }
 
-    /// Тот же герой, но движение идёт уже `vremya` секунд.
-    pub fn spustya(self, vremya: f32) -> Self {
-        Geroy { vremya, ..self }
+    /// Герой в этом движении, и оно идёт уже `vremya` секунд.
+    pub fn v_dvizhenii(self, dvizhenie: &'static str, vremya: f32) -> Self {
+        Geroy {
+            dvizhenie,
+            vremya,
+            ..self
+        }
     }
 
     pub fn dvizhenie(&self) -> &'static str {
         self.dvizhenie
+    }
+
+    pub fn vremya(&self) -> f32 {
+        self.vremya
     }
 
     /// Новое движение начинается с начала, прежнее продолжается.
@@ -290,7 +299,7 @@ impl Geroy {
     /// То же, но герой может быть полупрозрачным.
     pub fn narisovat_vidno(&self, h: &mut dyn Holst, x: f32, y: f32, k: f32, zerkalno: bool, vidimost: f32) {
         h.kukla(&Kukla {
-            geroy: self.imya,
+            geroy: kukla_dvizheniya(self.imya, self.dvizhenie),
             dvizhenie: self.dvizhenie,
             vremya: self.vremya,
             x,

@@ -17,9 +17,9 @@ pub const SKOROSTEY: u32 = 5;
 /// Единственная цель: заводной ключ.
 pub const KLYUCH: TargetId = TargetId(0);
 /// Середина и радиус зоны нажатия ключа (точки холста).
-pub const KLYUCH_X: i32 = 820;
-pub const KLYUCH_Y: i32 = 880;
-pub const KLYUCH_R: i32 = 165;
+pub const KLYUCH_X: i32 = 830;
+pub const KLYUCH_Y: i32 = 835;
+pub const KLYUCH_R: i32 = 185;
 
 pub const EV_START: &str = "karusel-start";
 /// Ключ повернул ребёнок.
