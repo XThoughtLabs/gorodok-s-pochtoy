@@ -3,6 +3,8 @@
 //! Правила:
 //! - первый палец или кнопка мыши, которые легли на активную цель, становятся
 //!   владельцем жеста; второй палец не учитывается;
+//! - исключение: палец, который лежит на фоне, жест не держит. Новый палец его
+//!   отнимает, иначе ладонь на краю планшета отключала бы всю сцену;
 //! - касание даёт только отклик, действие даёт подъём пальца над той же целью или в
 //!   её запасе 30 точек, если палец не внутри другой цели;
 //! - цель, лежащая под исходной (фон под кнопкой), при подъёме пальца не мешает;
@@ -23,6 +25,14 @@ pub const DEBOUNCE_STEPS_ON_TOUCH: u64 = (STEPS_PER_SECOND as u64 * 80).div_ceil
 /// Номер пальца. Мышь имеет номер [`MOUSE`].
 pub type PointerId = u64;
 pub const MOUSE: PointerId = u64::MAX;
+/// Сколько номеров занимает мышь: у каждой кнопки свой, от [`MOUSE`] вниз.
+const MOUSE_BUTTONS: u64 = 4;
+
+/// Один ли это указатель: тот же палец или та же мышь, хотя бы и другой кнопкой.
+fn same_hand(a: PointerId, b: PointerId) -> bool {
+    let mouse = |p: PointerId| p > MOUSE - MOUSE_BUTTONS;
+    a == b || (mouse(a) && mouse(b))
+}
 
 /// Сырое событие ввода в точках экрана. Его отдаёт модуль `input`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,8 +135,10 @@ impl Gestures {
     ) -> Outcome {
         // Тот же указатель не может лечь дважды: значит, его подъём потерялся (мышь
         // отпустили за окном). Прежний жест снимается, это нажатие считается новым.
+        // Так же уступает место палец, который лежит на фоне.
+        let on_ground = |o: &Owner| o.target.is_some_and(|t| self.point_target == Some(t.id));
         let stale = match self.owner {
-            Some(o) if o.pointer == pointer => {
+            Some(o) if same_hand(o.pointer, pointer) || on_ground(&o) => {
                 self.owner = None;
                 o.target.map_or(Outcome::None, |t| Outcome::Cancelled(t.id))
             }
@@ -305,6 +317,54 @@ mod tests {
         assert_eq!(
             g.release(1, 269.0, 310.0, &ts, 1),
             Outcome::Cancelled(TargetId(1))
+        );
+    }
+
+    /// Ладонь лежит на фоне у края планшета, а ребёнок нажимает другой рукой.
+    #[test]
+    fn finger_resting_on_the_ground_gives_way_to_a_new_one() {
+        const GROUND: TargetId = TargetId(99);
+        let mut ts = two();
+        ts.push(Target {
+            id: GROUND,
+            shape: Shape::Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
+            trigger: Trigger::OnRelease,
+        });
+        let mut g = Gestures::new();
+        g.set_point_target(Some(GROUND));
+        assert_eq!(g.press(0, 120.0, 600.0, &ts, 0), Outcome::Feedback(GROUND));
+        for (i, id) in [(1u64, 1), (2, 2)] {
+            let x = 150.0 + 200.0 * i as f32;
+            let step = i * 100;
+            let down = g.press(i, x, 350.0, &ts, step);
+            assert_eq!(down, Outcome::Feedback(TargetId(id)));
+            // Третий палец на цели уже не в счёт.
+            assert_eq!(g.press(9, 900.0, 900.0, &ts, step), Outcome::None);
+            let up = g.release(i, x, 350.0, &ts, step + 5);
+            assert_eq!(up, Outcome::Fired(TargetId(id)));
+        }
+        // Подъём ладони ничего не делает.
+        assert_eq!(g.release(0, 120.0, 600.0, &ts, 900), Outcome::None);
+    }
+
+    /// Правую кнопку отпустили за окном: следующее нажатие левой работает.
+    #[test]
+    fn lost_release_of_one_mouse_button_does_not_block_the_other() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(MOUSE - 1, 350.0, 350.0, &ts, 0);
+        assert_eq!(
+            g.press(MOUSE, 550.0, 350.0, &ts, 50),
+            Outcome::Feedback(TargetId(2))
+        );
+        assert_eq!(
+            g.release(MOUSE, 550.0, 350.0, &ts, 51),
+            Outcome::Fired(TargetId(2))
         );
     }
 

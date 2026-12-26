@@ -2,7 +2,12 @@
 //!
 //! Движок разбирает Ogg Vorbis с одним или двумя каналами. На испорченном файле и на
 //! другом числе каналов он останавливает программу, поэтому такой файл отсеивается
-//! здесь: у каждой страницы сверяется контрольная сумма, у заголовка число каналов.
+//! здесь: у каждой страницы сверяются контрольная сумма и порядковый номер, у файла
+//! один поток с началом и концом, у заголовка число каналов и частота.
+
+/// Частота звуков игры. При другой частоте движок пересчитывает звук грубо, а на
+/// длинном файле выходит за край массива.
+pub const RATE: u32 = 44_100;
 
 /// Что известно о звуке из заголовков.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,10 +24,20 @@ pub fn check(bytes: &[u8]) -> Result<OggInfo, String> {
     let mut head: Option<(u8, u32)> = None;
     let mut samples = 0u64;
     let mut ended = false;
+    let mut stream = 0;
     while at < bytes.len() {
         let page = Page::parse(&bytes[at..]).map_err(|e| format!("страница {pages}: {e}"))?;
+        if ended {
+            return Err("после последней страницы есть лишнее".into());
+        }
+        if page.first != (pages == 0) || page.number != pages {
+            return Err(format!("страница {pages}: пропущена или не на месте"));
+        }
         if pages == 0 {
             head = Some(vorbis_head(page.data)?);
+            stream = page.stream;
+        } else if page.stream != stream {
+            return Err(format!("страница {pages}: из другого звука"));
         }
         // Место конца страницы в отсчётах; «минус один» означает «страница без конца кадра».
         if page.position != u64::MAX {
@@ -48,6 +63,9 @@ pub fn check(bytes: &[u8]) -> Result<OggInfo, String> {
 
 struct Page<'a> {
     position: u64,
+    stream: u32,
+    number: u32,
+    first: bool,
     last: bool,
     data: &'a [u8],
     length: usize,
@@ -62,14 +80,17 @@ impl Page<'_> {
         let sizes = b.get(27..table).ok_or("обрезана таблица")?;
         let length = table + sizes.iter().map(|&s| s as usize).sum::<usize>();
         let page = b.get(..length).ok_or("обрезаны данные")?;
-        let stated = u32::from_le_bytes([page[22], page[23], page[24], page[25]]);
-        if crc(page) != stated {
+        let word = |i: usize| u32::from_le_bytes([page[i], page[i + 1], page[i + 2], page[i + 3]]);
+        if crc(page) != word(22) {
             return Err("не сходится контрольная сумма".into());
         }
         let mut position = [0u8; 8];
         position.copy_from_slice(&page[6..14]);
         Ok(Page {
             position: u64::from_le_bytes(position),
+            stream: word(14),
+            number: word(18),
+            first: page[5] & 2 != 0,
             last: page[5] & 4 != 0,
             data: &page[table..],
             length,
@@ -87,8 +108,8 @@ fn vorbis_head(data: &[u8]) -> Result<(u8, u32), String> {
     if !matches!(channels, 1 | 2) {
         return Err(format!("каналов {channels}, движок умеет один или два"));
     }
-    if rate == 0 {
-        return Err("нулевая частота".into());
+    if rate != RATE {
+        return Err(format!("частота {rate}, нужна {RATE}"));
     }
     Ok((channels, rate))
 }
@@ -124,11 +145,13 @@ fn crc(page: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
-    fn page(position: u64, flags: u8, data: &[u8]) -> Vec<u8> {
+    fn page(number: u32, position: u64, flags: u8, data: &[u8]) -> Vec<u8> {
         let mut p = b"OggS\0".to_vec();
         p.push(flags);
         p.extend(position.to_le_bytes());
-        p.extend([0; 12]);
+        p.extend(7u32.to_le_bytes());
+        p.extend(number.to_le_bytes());
+        p.extend([0; 4]);
         p.push(1);
         p.push(data.len() as u8);
         p.extend(data);
@@ -137,19 +160,25 @@ mod tests {
         p
     }
 
-    fn head(channels: u8) -> Vec<u8> {
+    fn head(channels: u8, rate: u32) -> Vec<u8> {
         let mut d = b"\x01vorbis\0\0\0\0".to_vec();
         d.push(channels);
-        d.extend(48_000u32.to_le_bytes());
+        d.extend(rate.to_le_bytes());
         d.extend([0; 14]);
-        page(0, 2, &d)
+        page(0, 0, 2, &d)
+    }
+
+    fn pages() -> [Vec<u8>; 4] {
+        [
+            head(2, RATE),
+            page(1, 0, 0, b"abc"),
+            page(2, 44_100, 0, b"def"),
+            page(3, 88_200, 4, b"ghi"),
+        ]
     }
 
     fn whole() -> Vec<u8> {
-        let mut f = head(2);
-        f.extend(page(48_000, 0, b"abc"));
-        f.extend(page(96_000, 4, b"def"));
-        f
+        pages().concat()
     }
 
     #[test]
@@ -158,7 +187,7 @@ mod tests {
             check(&whole()),
             Ok(OggInfo {
                 channels: 2,
-                rate: 48_000,
+                rate: RATE,
                 seconds: 2.0
             })
         );
@@ -184,10 +213,30 @@ mod tests {
 
     #[test]
     fn more_than_two_channels_and_other_formats_are_refused() {
-        let mut six = head(6);
-        six.extend(page(1000, 4, b"x"));
+        let mut six = head(6, RATE);
+        six.extend(page(1, 1000, 4, b"x"));
         assert!(check(&six).is_err());
         assert!(check(b"RIFF....WAVEfmt ").is_err());
-        assert!(check(&page(100, 6, b"OpusHead\x01\x02........")).is_err());
+        assert!(check(&page(0, 100, 6, b"OpusHead\x01\x02........")).is_err());
+        let mut slow = head(1, 22_050);
+        slow.extend(page(1, 1000, 4, b"x"));
+        assert!(check(&slow).is_err());
+    }
+
+    #[test]
+    fn lost_repeated_or_swapped_page_and_two_glued_files_are_refused() {
+        let p = pages();
+        for i in 0..p.len() {
+            let mut lost = p.to_vec();
+            lost.remove(i);
+            assert!(check(&lost.concat()).is_err(), "без страницы {i}");
+            let mut twice = p.to_vec();
+            twice.insert(i, p[i].clone());
+            assert!(check(&twice.concat()).is_err(), "страница {i} дважды");
+        }
+        let mut swapped = p.to_vec();
+        swapped.swap(1, 2);
+        assert!(check(&swapped.concat()).is_err());
+        assert!(check(&[whole(), whole()].concat()).is_err());
     }
 }

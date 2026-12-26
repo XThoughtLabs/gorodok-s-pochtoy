@@ -6,8 +6,10 @@
 //!
 //! Модули `canvas`, `gesture`, `clock`, `ogg`, `puppet`, `wav` не зависят от движка и
 //! проверяются обычными тестами. Модули `gfx`, `input`, `sound`, `assets` работают
-//! через macroquad.
+//! через macroquad. Модуль `android` есть только в сборке для Android.
 
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod assets;
 pub mod canvas;
 pub mod clock;

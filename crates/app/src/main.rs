@@ -16,7 +16,7 @@ mod motion;
 mod view;
 
 use art::Town;
-use contract::{Action, TargetId};
+use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
 use gorodok_core::content;
 use gorodok_core::game::{Command, Game, Input, Op, OpResult, Scene};
@@ -29,6 +29,7 @@ use kit::gfx::{colors, Painter};
 use kit::sound::Sounds;
 use kit::wav;
 use macroquad::color::Color;
+use macroquad::miniquad;
 use macroquad::texture::Texture2D;
 use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride};
@@ -39,6 +40,8 @@ const BACKDROP: Color = Color::new(0.47, 0.66, 0.33, 1.0);
 const CURTAIN: Color = Color::new(0.98, 0.90, 0.68, 1.0);
 /// За сколько секунд занавес закрывается и открывается.
 const CURTAIN_SECONDS: f32 = 0.3;
+// Музыка уходит раньше, чем занавес закроется: за ним её убирают из памяти.
+const _: () = assert!(kit::sound::FADE_OUT < CURTAIN_SECONDS);
 /// Звук нажатия, посчитанный программой.
 const TAP: &str = "kasanie";
 /// Строка состояния в журнал раз в столько шагов.
@@ -55,13 +58,30 @@ fn conf() -> Conf {
         // Сглаживание не нужно: рисуем готовые картинки. Значение 1 по умолчанию на Android
         // означает «не меньше одной выборки», и в эмуляторе такого режима экрана нет.
         sample_count: 0,
+        platform: miniquad::conf::Platform {
+            // На Android движок ждёт просьбы о следующем кадре. Без этого свёрнутая игра
+            // крутила бы пустой цикл и держала занятым одно ядро. Просит `frame`.
+            blocking_event_loop: cfg!(target_os = "android"),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
 
+/// Показывает кадр и просит следующий. На паузе следующий кадр не нужен: на Android игра
+/// спит до возврата, на Windows окно остаётся видимым и рисуется изредка.
+async fn frame(paused: bool) {
+    if !paused {
+        miniquad::window::schedule_update();
+    } else if cfg!(not(target_os = "android")) {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    next_frame().await;
+}
+
 /// Показывает причину вместо падения программы. `seconds` ограничивает показ.
 async fn show_failure(title: &str, message: &str, seconds: Option<f64>) {
-    macroquad::logging::error!("{title}: {message}");
+    macroquad::logging::error!("{}: {}", title, message);
     let mut painter = Painter::new();
     let begin = std::time::Instant::now();
     while seconds.is_none_or(|s| begin.elapsed().as_secs_f64() < s) {
@@ -77,7 +97,7 @@ async fn show_failure(title: &str, message: &str, seconds: Option<f64>) {
                 colors::WHITE,
             );
         }
-        next_frame().await;
+        frame(false).await;
     }
 }
 
@@ -91,7 +111,7 @@ async fn show_progress(painter: &mut Painter, part: f32) {
         let color = Color::new(1.0, 0.97, 0.85, if ready { 1.0 } else { 0.5 });
         painter.spot(690.0 + 60.0 * i as f32, 540.0, r, r, color);
     }
-    next_frame().await;
+    frame(false).await;
 }
 
 async fn load_town(manifest: &Manifest, painter: &mut Painter) -> Result<Town, String> {
@@ -101,7 +121,7 @@ async fn load_town(manifest: &Manifest, painter: &mut Painter) -> Result<Town, S
         match Town::load(manifest, async |p| show_progress(painter, p).await).await {
             Ok(t) => return Ok(t),
             Err(e) => {
-                macroquad::logging::error!("zagruzka: {e}");
+                macroquad::logging::error!("zagruzka: {}", e);
                 failed = e;
             }
         }
@@ -200,7 +220,21 @@ struct Shell {
     rooms_opened: u32,
 }
 
+/// Куда можно нажать прямо сейчас. Пока занавес не открыт, ребёнок сцены не видит, и
+/// касания, накопленные за загрузку, к ней не относятся: второе касание дома попало бы
+/// в дверь, которая лежит в комнате на том же месте.
+fn live_targets(curtain: &Curtain, game: &Game) -> Vec<Target> {
+    match curtain {
+        Curtain::Open => game.targets(),
+        _ => Vec::new(),
+    }
+}
+
 impl Shell {
+    fn targets(&self) -> Vec<Target> {
+        live_targets(&self.curtain, &self.game)
+    }
+
     /// Передаёт событие ядру и выполняет его команды.
     fn tell(&mut self, input: Input) {
         let mut queue = std::collections::VecDeque::from(self.game.handle(input));
@@ -296,6 +330,7 @@ impl Shell {
         if result == OpResult::Done {
             self.shown = scene;
         }
+        self.journal.flush();
         self.tell(Input::Finished(op, result));
     }
 
@@ -430,7 +465,9 @@ fn describe(raw: &RawInput, at: Option<(f32, f32)>, outcome: Outcome, step: u64)
 async fn main() {
     // Первый кадр до загрузки, чтобы окно не стояло белым.
     clear_background(BACKDROP);
-    next_frame().await;
+    frame(false).await;
+    // Ввод слушаем уже во время загрузки: в другое окно могли уйти сразу после запуска.
+    let mut input = kit::input::Input::new();
 
     let dir = files::save_dir();
     let (store, snapshot, loaded) = match Store::open(dir.clone(), RealDisk) {
@@ -441,6 +478,7 @@ async fn main() {
         }
     };
     let mut journal = Journal::new(&dir);
+    journal.write_on_panic();
     journal.line(&format!(
         "zapusk, versiya {}, sohranenie {loaded:?}: {snapshot:?}",
         env!("CARGO_PKG_VERSION")
@@ -487,7 +525,6 @@ async fn main() {
     shell.curtain = Curtain::Opening { part: 0.0 };
     shell.begin();
 
-    let mut input = kit::input::Input::new();
     let mut gestures = Gestures::new();
     gestures.set_point_target(Some(town::GROUND));
     let mut clock = StepClock::new();
@@ -538,7 +575,7 @@ async fn main() {
                 _ => None,
             };
             // Цели берутся заново для каждого события: прошлое могло их изменить.
-            let outcome = gestures.feed(raw, &view, &shell.game.targets(), step);
+            let outcome = gestures.feed(raw, &view, &shell.targets(), step);
             shell.journal.line(&describe(&raw, at, outcome, step));
             shell.gesture(outcome, at.unwrap_or_default());
             if raw == RawInput::Paused {
@@ -593,7 +630,7 @@ async fn main() {
                 colors::WHITE,
             );
         }
-        next_frame().await;
+        frame(paused).await;
 
         if let Curtain::Closed { op, scene } = shell.curtain {
             shell.load(op, scene).await;
@@ -676,8 +713,43 @@ mod asset_tests {
                 .get(code)
                 .unwrap_or_else(|| panic!("нет звука {code}"));
             let bytes = std::fs::read(root().join("assets").join(file)).unwrap();
-            kit::ogg::check(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let info = kit::ogg::check(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+            // Раскодируем до конца тем же разборщиком, что у движка.
+            let samples = decoded_samples(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let seconds = samples as f32 / info.channels as f32 / info.rate as f32;
+            assert!((seconds - info.seconds).abs() < 0.05, "{file}: {seconds}");
         }
+    }
+
+    fn decoded_samples(bytes: &[u8]) -> Result<usize, String> {
+        let mut reader =
+            audrey::Reader::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        let mut n = 0;
+        for sample in reader.samples::<f32>() {
+            sample.map_err(|e| e.to_string())?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Настоящий файл без любой одной страницы и файл, склеенный из двух: движок на
+    /// таких падает, поэтому проверка обязана их не пропустить.
+    #[test]
+    fn real_sound_with_a_lost_page_is_refused() {
+        let file = &manifest().sounds[content::DOOR];
+        let bytes = std::fs::read(root().join("assets").join(file)).unwrap();
+        let starts: Vec<usize> = bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(i, w)| (w == b"OggS").then_some(i))
+            .chain([bytes.len()])
+            .collect();
+        assert!(starts.len() > 3);
+        for w in starts.windows(2) {
+            let without = [&bytes[..w[0]], &bytes[w[1]..]].concat();
+            assert!(kit::ogg::check(&without).is_err(), "страница с {}", w[0]);
+        }
+        assert!(kit::ogg::check(&[&bytes[..], &bytes[..]].concat()).is_err());
     }
 
     fn files(dir: &Path, base: &Path, out: &mut Vec<String>) {
@@ -727,5 +799,67 @@ mod asset_tests {
             crate::files::ANDROID_PACKAGE.rsplit('.').next(),
             Some(env!("CARGO_PKG_NAME"))
         );
+    }
+}
+
+#[cfg(test)]
+mod curtain_tests {
+    use super::*;
+    use kit::canvas::Viewport;
+
+    /// Проводит занавес до конца, как это делает игра: шаг за шагом.
+    fn settle(curtain: &mut Curtain) {
+        for _ in 0..200 {
+            curtain.tick(1.0 / 60.0);
+        }
+    }
+
+    fn open_scene(game: &mut Game, commands: Vec<Command>) {
+        let mut queue = std::collections::VecDeque::from(commands);
+        while let Some(c) = queue.pop_front() {
+            if let Command::OpenScene { op, .. }
+            | Command::Save { op, .. }
+            | Command::Move { op, .. } = c
+            {
+                queue.extend(game.handle(Input::Finished(op, OpResult::Done)));
+            }
+        }
+    }
+
+    #[test]
+    fn touches_gathered_while_a_room_loads_do_not_press_its_door() {
+        let mut game = Game::new(None);
+        let first = game.begin();
+        open_scene(&mut game, first);
+        let play = game.handle(Input::Action(Action::Target(town::PLAY)));
+        open_scene(&mut game, play);
+        let kot = town::house_target(content::Resident::Kot);
+        let ride = game.handle(Input::Action(Action::Target(kot)));
+        open_scene(&mut game, ride);
+        assert_eq!(game.scene(), Scene::House(content::Resident::Kot));
+
+        // Точка и на доме Кота, и на двери комнаты.
+        let (x, y) = (400.0, 900.0);
+        let covers = |ts: &[Target], id| {
+            ts.iter()
+                .any(|t: &Target| t.id == id && t.shape.contains(x, y, 0.0))
+        };
+        assert!(covers(&town::square_targets(), kot) && covers(&game.targets(), town::DOOR));
+
+        let view = Viewport::fit(1920.0, 1080.0);
+        let mut gestures = Gestures::new();
+        let mut tap = |curtain: &Curtain, step: u64| {
+            let targets = live_targets(curtain, &game);
+            let down = RawInput::Down { pointer: 1, x, y };
+            let up = RawInput::Up { pointer: 1, x, y };
+            gestures.feed(down, &view, &targets, step);
+            gestures.feed(up, &view, &targets, step + 1)
+        };
+        let mut curtain = Curtain::Opening { part: 0.0 };
+        assert_eq!(tap(&curtain, 0), Outcome::None);
+        curtain.tick(0.1);
+        assert_eq!(tap(&curtain, 10), Outcome::None);
+        settle(&mut curtain);
+        assert_eq!(tap(&curtain, 60), Outcome::Fired(town::DOOR));
     }
 }

@@ -43,11 +43,19 @@ pub fn asset_path(rel: &str) -> String {
     }
 }
 
-/// Читает файл игры целиком.
+/// Читает файл игры целиком. В тексте ошибки только путь внутри игры: полный путь
+/// может содержать имя пользователя компьютера, а ошибка идёт в журнал.
 pub async fn load_bytes(rel: &str) -> Result<Vec<u8>, String> {
-    macroquad::file::load_file(&asset_path(rel))
+    #[cfg(target_os = "android")]
+    let result = crate::android::read_asset(&asset_path(rel));
+    #[cfg(not(target_os = "android"))]
+    let result = macroquad::file::load_file(&asset_path(rel))
         .await
-        .map_err(|e| format!("{rel}: {e:?}"))
+        .map_err(|e| match e {
+            macroquad::Error::FileError { kind, .. } => format!("{kind:?}"),
+            other => format!("{other:?}"),
+        });
+    result.map_err(|e| format!("{rel}: {e}"))
 }
 
 /// Читает и разбирает список файлов игры.

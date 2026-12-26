@@ -10,13 +10,19 @@ use crate::ogg;
 use crate::wav::wav_bytes;
 use macroquad::audio::{self, PlaySoundParams, Sound};
 use std::collections::HashMap;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::task::Poll;
 
 /// Сколько коротких эффектов играет сразу, не считая звука нажатия.
 const EFFECTS: usize = 3;
 /// Громкость музыки: тише эффектов.
 const MUSIC_VOLUME: f32 = 0.7;
-/// За сколько секунд музыка уходит и приходит.
-const FADE: f32 = 0.6;
+/// За сколько секунд музыка приходит.
+const FADE_IN: f32 = 0.6;
+/// За сколько секунд музыка уходит. Меньше, чем закрывается занавес между сценами
+/// (0,3 с): за ним музыку убирают из памяти, и она не должна обрываться.
+pub const FADE_OUT: f32 = 0.25;
 
 struct Loaded {
     sound: Sound,
@@ -48,7 +54,7 @@ impl Sounds {
     pub async fn add_generated(&mut self, code: &str, samples: &[f32]) {
         let seconds = samples.len() as f32 / crate::wav::SAMPLE_RATE as f32;
         if let Err(e) = self.insert(code, &wav_bytes(samples), seconds).await {
-            macroquad::logging::warn!("zvuk {code}: {e}");
+            macroquad::logging::warn!("zvuk {}: {}", code, e);
         }
     }
 
@@ -60,9 +66,17 @@ impl Sounds {
     }
 
     async fn insert(&mut self, code: &str, bytes: &[u8], seconds: f32) -> Result<(), String> {
-        let sound = audio::load_sound_from_bytes(bytes)
-            .await
-            .map_err(|e| format!("{e:?}"))?;
+        // Проверка файла уже была. Это запасная защита: движок не возвращает ошибку
+        // разбора, а паникует.
+        let mut loading = std::pin::pin!(audio::load_sound_from_bytes(bytes));
+        let sound = std::future::poll_fn(|cx| {
+            let poll = AssertUnwindSafe(|| loading.as_mut().poll(cx));
+            match std::panic::catch_unwind(poll) {
+                Ok(ready) => ready.map(|r| r.map_err(|e| format!("{e:?}"))),
+                Err(_) => Poll::Ready(Err("движок не разобрал файл".to_string())),
+            }
+        })
+        .await?;
         self.map.insert(code.to_string(), Loaded { sound, seconds });
         Ok(())
     }
@@ -148,7 +162,7 @@ impl Sounds {
     /// Ход времени: плавная смена музыки. На паузе не вызывается.
     pub fn tick(&mut self, seconds: f32) {
         self.now += seconds as f64;
-        for change in self.music.tick(seconds / FADE) {
+        for change in self.music.tick(seconds / FADE_IN, seconds / FADE_OUT) {
             let (Change::Start(code) | Change::Volume(code, _) | Change::Stop(code)) = &change;
             let Some(l) = self.map.get(code) else {
                 continue;
@@ -225,15 +239,16 @@ impl Fader {
         self.playing = None;
     }
 
-    fn tick(&mut self, part: f32) -> Vec<Change> {
+    /// `rise` и `fall`: на какую долю громкости музыка приходит и уходит за это время.
+    fn tick(&mut self, rise: f32, fall: f32) -> Vec<Change> {
         let mut out = Vec::new();
         match &mut self.playing {
             Some((code, level)) => {
                 let up = self.wanted.as_ref() == Some(code);
                 let next = if up {
-                    (*level + part).min(1.0)
+                    (*level + rise).min(1.0)
                 } else {
-                    *level - part
+                    *level - fall
                 };
                 if next <= 0.0 {
                     out.push(Change::Stop(code.clone()));
@@ -282,25 +297,25 @@ mod tests {
     fn music_goes_out_before_the_next_one_comes_in() {
         let mut f = Fader::default();
         f.wish(Some("a"));
-        assert_eq!(f.tick(0.5), [Change::Start("a".into())]);
-        assert_eq!(f.tick(0.5), [Change::Volume("a".into(), 0.5)]);
-        assert_eq!(f.tick(0.5), [Change::Volume("a".into(), 1.0)]);
-        assert_eq!(f.tick(0.5), []);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Start("a".into())]);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Volume("a".into(), 0.5)]);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Volume("a".into(), 1.0)]);
+        assert_eq!(f.tick(0.5, 0.5), []);
         f.wish(Some("b"));
-        assert_eq!(f.tick(0.5), [Change::Volume("a".into(), 0.5)]);
-        assert_eq!(f.tick(0.5), [Change::Stop("a".into())]);
-        assert_eq!(f.tick(0.5), [Change::Start("b".into())]);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Volume("a".into(), 0.5)]);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Stop("a".into())]);
+        assert_eq!(f.tick(0.5, 0.5), [Change::Start("b".into())]);
     }
 
     #[test]
     fn music_returns_after_a_pause_and_forgets_a_removed_file() {
         let mut f = Fader::default();
         f.wish(Some("a"));
-        f.tick(1.0);
-        f.tick(1.0);
+        f.tick(1.0, 1.0);
+        f.tick(1.0, 1.0);
         f.interrupted();
-        assert_eq!(f.tick(1.0), [Change::Start("a".into())]);
+        assert_eq!(f.tick(1.0, 1.0), [Change::Start("a".into())]);
         f.forget("a");
-        assert_eq!(f.tick(1.0), []);
+        assert_eq!(f.tick(1.0, 1.0), []);
     }
 }

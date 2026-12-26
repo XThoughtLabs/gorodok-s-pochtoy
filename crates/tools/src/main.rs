@@ -26,6 +26,8 @@ const HEROES: [&str; 7] = [
 ];
 /// Во сколько раз уменьшаются части героев.
 const SHRINK: u32 = 4;
+/// Ширина полосы у края героя, где ищется отсвет пурпурного фона, в точках исходника.
+const EDGE: u32 = 18;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -49,7 +51,7 @@ fn run(src: &Path, out: &Path) -> Result<(), String> {
         let out_dir = out.join("geroi").join(hero);
         make_dir(&out_dir)?;
         let data = kukla::convert(&rig, &anims, SHRINK, |file, x, y| {
-            let img = open_rgba(&dir.join("kukla").join(file))?;
+            let img = pixels::clean_edge(&open_rgba(&dir.join("kukla").join(file))?, EDGE);
             let (small, ox, oy) = pixels::shrink(&img, x, y, SHRINK);
             let name = file
                 .strip_prefix(&format!("{hero}-"))

@@ -10,8 +10,6 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 const FILES: [&str; 2] = ["save-a.json", "save-b.json"];
-/// Сюда откладывается файл более новой версии игры.
-const NEWER: [&str; 2] = ["save-a.novee.json", "save-b.novee.json"];
 const TEMP: &str = "save.tmp";
 const LOCK: &str = "save.lock";
 
@@ -23,9 +21,10 @@ pub const ANDROID_PACKAGE: &str = "io.github.xthoughtlabs.proba.gorodok";
 pub fn save_dir() -> PathBuf {
     #[cfg(target_os = "android")]
     {
-        // Личная папка приложения. Имя пакета пробной сборки задано в Cargo.toml;
-        // в настоящей игре папку нужно спрашивать у системы.
-        PathBuf::from(format!("/data/data/{ANDROID_PACKAGE}/files"))
+        // Личная папка у того пользователя планшета, который запустил игру. Запасной
+        // путь верен только для первого пользователя.
+        kit::android::files_dir()
+            .unwrap_or_else(|| PathBuf::from(format!("/data/data/{ANDROID_PACKAGE}/files")))
     }
     #[cfg(target_os = "windows")]
     {
@@ -126,6 +125,17 @@ fn take_lock(dir: &Path) -> Result<Option<fs::File>, OpenError> {
     }
 }
 
+/// Свободное имя для файла более новой версии: прежний отложенный файл не затирается.
+fn newer_name(dir: &Path, file: &str) -> Option<PathBuf> {
+    let base = file.trim_end_matches(".json");
+    (1..100)
+        .map(|n| match n {
+            1 => dir.join(format!("{base}.novee.json")),
+            n => dir.join(format!("{base}.novee-{n}.json")),
+        })
+        .find(|p| !p.exists())
+}
+
 impl<D: Disk> Store<D> {
     /// Читает оба файла и выбирает снимок.
     pub fn open(
@@ -137,11 +147,12 @@ impl<D: Disk> Store<D> {
         let lock = take_lock(&dir)?;
         let mut slots = FILES.map(|f| read_slot(&dir.join(f)));
         let (snapshot, status) = save::choose(&slots);
-        for i in 0..2 {
+        for (slot, file) in slots.iter_mut().zip(FILES) {
             // Файл более новой версии не наш: откладываем, не меняя.
-            if slots[i] == Slot::Newer && fs::rename(dir.join(FILES[i]), dir.join(NEWER[i])).is_ok()
+            if *slot == Slot::Newer
+                && newer_name(&dir, file).is_some_and(|to| fs::rename(dir.join(file), to).is_ok())
             {
-                slots[i] = Slot::Missing;
+                *slot = Slot::Missing;
             }
         }
         let store = Store {
@@ -364,7 +375,14 @@ mod tests {
         let (mut s, got, status) = open(&d);
         assert_eq!((got, status), (None, LoadStatus::NewerVersion));
         s.write(&snap(1)).unwrap();
-        assert_eq!(fs::read(d.join(NEWER[0])).unwrap(), text);
+        assert_eq!(fs::read(d.join("save-a.novee.json")).unwrap(), text);
+        // Второй возврат к старой версии не затирает то, что отложено в первый раз.
+        drop(s);
+        let later = b"{\"format\":9}\npozzhe\n";
+        fs::write(d.join(FILES[0]), later).unwrap();
+        open(&d);
+        assert_eq!(fs::read(d.join("save-a.novee.json")).unwrap(), text);
+        assert_eq!(fs::read(d.join("save-a.novee-2.json")).unwrap(), later);
         fs::remove_dir_all(&d).unwrap();
     }
 

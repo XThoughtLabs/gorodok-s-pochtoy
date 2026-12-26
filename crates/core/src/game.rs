@@ -130,8 +130,10 @@ pub struct Game {
     paused: bool,
     /// Идёт запись; снимок, который пишется.
     saving: Option<(Op, Snapshot)>,
-    /// Последний записанный снимок.
+    /// Последний записанный снимок. `None`: что лежит на диске, неизвестно.
     saved: Option<Snapshot>,
+    /// Самый первый запуск: снимка ещё не было, на заставке писать нечего.
+    first_run: bool,
     /// Сцена, которую не удалось открыть: для строки в журнале и сообщения родителю.
     failed_scene: Option<Scene>,
     /// Счётчики нажатий: звуки идут по очереди.
@@ -180,6 +182,7 @@ impl Game {
             paused: false,
             saving: None,
             saved: snapshot,
+            first_run: snapshot.is_none(),
             failed_scene: None,
             turns: Turns::default(),
         }
@@ -260,8 +263,9 @@ impl Game {
                         self.waiting_house = m.house;
                         out.push(Command::Cancel(m.op));
                     }
-                    self.save(&mut out);
                 }
+                // И при повторе: так закрытие свёрнутой игры повторяет сорвавшуюся запись.
+                self.save(&mut out);
             }
             Input::Resume => {
                 if self.paused {
@@ -387,8 +391,10 @@ impl Game {
                 self.saved = Some(snapshot);
                 // За время записи состояние могло измениться.
                 self.save(out);
+            } else {
+                // Файл мог и замениться до ошибки: следующее событие запишет заново.
+                self.saved = None;
             }
-            // Неудачная запись повторится при следующем событии.
             return;
         }
         if op.generation != self.generation {
@@ -398,6 +404,7 @@ impl Game {
             self.opening = None;
             if result == OpResult::Done {
                 self.scene = scene;
+                self.failed_scene.take_if(|s| *s == scene);
                 out.push(Command::Music(Some(scene.music())));
                 if scene != Scene::Title {
                     self.save(out);
@@ -429,9 +436,10 @@ impl Game {
             return;
         }
         // Первый снимок пишется после заставки.
-        if self.scene == Scene::Title && self.saved.is_none() {
+        if self.scene == Scene::Title && self.first_run {
             return;
         }
+        self.first_run = false;
         let op = self.op();
         self.saving = Some((op, snapshot));
         out.push(Command::Save { op, snapshot });
@@ -703,6 +711,7 @@ mod tests {
         s.fail_scene = None;
         s.house(Resident::Yozh);
         assert_eq!(s.game.scene(), Scene::House(Resident::Yozh));
+        assert_eq!(s.game.failed_scene(), None);
     }
 
     #[test]
@@ -740,6 +749,43 @@ mod tests {
         s.fail_save = false;
         s.send(Input::Pause);
         assert_eq!(s.saved.last().and_then(|s| s.house), Some(Resident::Enot));
+    }
+
+    #[test]
+    fn save_that_failed_on_pause_is_repeated_when_the_paused_game_closes() {
+        let mut s = Shell::on_square();
+        s.house(Resident::Enot);
+        s.arrive();
+        s.saved.clear();
+        s.tap(town::DOOR);
+        s.saved.clear();
+        s.send(Input::GoTo(Point::new(500.0, 500.0)));
+        s.fail_save = true;
+        s.send(Input::Pause);
+        assert!(s.saved.is_empty());
+        s.fail_save = false;
+        s.send(Input::Pause);
+        assert_eq!(s.saved.len(), 1);
+        s.send(Input::Pause);
+        assert_eq!(s.saved.len(), 1, "то же самое второй раз не пишется");
+    }
+
+    /// Запись сообщила о неудаче, но файл уже заменён: в нём «в доме». Возврат на
+    /// площадь обязан записаться, хотя площадь и была последней удачной записью.
+    #[test]
+    fn return_to_the_square_is_written_after_a_doubtful_save() {
+        let mut s = Shell::on_square();
+        s.house(Resident::Enot);
+        s.arrive();
+        s.tap(town::DOOR);
+        let square = *s.saved.last().unwrap();
+        s.saved.clear();
+        s.fail_save = true;
+        s.house(Resident::Enot);
+        assert_eq!(s.game.scene(), Scene::House(Resident::Enot));
+        s.fail_save = false;
+        s.tap(town::DOOR);
+        assert_eq!(s.saved, [square]);
     }
 
     #[test]

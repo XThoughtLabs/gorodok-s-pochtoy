@@ -12,6 +12,8 @@ kit = { path = "../kit" }
 macroquad = { workspace = true }
 
 [dev-dependencies]
+# Тот же разборщик звука, что внутри движка: проверка раскодирует им каждый файл.
+audrey = "0.3"
 serde_json = { workspace = true }
 
 # Сборка APK инструментом cargo-quad-apk. Это пробная сборка: у неё своё имя

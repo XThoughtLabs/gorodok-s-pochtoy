@@ -1,0 +1,2 @@
+# Добавка к окну Android. Упаковщик cargo-quad-apk вставляет её в MainActivity движка.
+main_activity_inject = "java/MainActivityInject.java"
