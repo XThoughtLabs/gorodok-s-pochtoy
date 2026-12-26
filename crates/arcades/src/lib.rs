@@ -6,9 +6,11 @@
 //! поэтому один ряд действий даёт один итог на любом устройстве.
 
 pub mod chisla;
+pub mod karusel;
 pub mod muzyka;
 pub mod orehopad;
 pub mod pirozhki;
+pub mod podushki;
 pub mod progon;
 pub mod sad;
 pub mod shar;

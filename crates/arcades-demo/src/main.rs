@@ -6,96 +6,44 @@
 //! переменной `GORODOK_RESURSY`; иначе ищем папку `resursy` рядом с программой.
 //!
 //! `--snimki <папка>`: игра играет сама и сохраняет снимки экрана; так
-//! пробный запуск проверяется там, где нет человека с мышью.
+//! пробный запуск проверяется там, где нет человека с мышью. С добавкой
+//! `--tolko <код аркады>` играет одна аркада, а снимков больше.
 
 mod igra;
+mod kartinki;
 mod menyu;
 mod zvuk;
 
 use arcades::muzyka::EV_MUZYKA;
-use arcades_view::holst::{Holst, Tsvet};
-use arcades_view::obshchee::{self, Tishina, TYOMNYY};
-use arcades_view::resursy::{Arkada, ARKADY, ZVUK_PODSKAZKI};
+use arcades_view::holst::{Holst, Kartinka, Tsvet};
+use arcades_view::obshchee::{self, Tishina};
+use arcades_view::resursy::{Arkada, ARKADY, GEROI, KARTINKI, ZVUK_PODSKAZKI};
 use arcades_view::zvuki::{kody_vseh_arkad, Ozvuchka, Tablitsa};
 use contract::rng::Xorshift32;
 use contract::{Event, Shape, Target, TargetId, Trigger, CANVAS_H, CANVAS_W};
 use igra::{zapustit, Zapushchennaya};
-use kit::canvas::Viewport;
+use kartinki::{Ekran, Kartinki};
 use kit::clock::StepClock;
 use kit::gesture::{Gestures, Outcome, RawInput};
 use kit::gfx::Painter;
 use kit::input::Input;
 use macroquad::experimental::coroutines::Coroutine;
-use macroquad::prelude::{
-    clear_background, draw_line, draw_mesh, draw_rectangle, draw_triangle, get_frame_time, get_screen_data,
-    next_frame, vec2, Color, Conf, Mesh, Vertex, BLACK,
-};
+use macroquad::prelude::{clear_background, get_frame_time, get_screen_data, next_frame, Conf, BLACK};
 use menyu::Vybor;
 use zvuk::{Muzykant, Zvuki};
 
 fn nastroyki_okna() -> Conf {
+    // Снимки делаем в полный размер холста.
+    let polnyy = std::env::args_os().any(|a| a == "--snimki");
+    let (window_width, window_height) = if polnyy { (1920, 1080) } else { (1280, 720) };
     Conf {
         window_title: "Городок с почтой: проба аркад".to_string(),
-        window_width: 1280,
-        window_height: 720,
+        window_width,
+        window_height,
         high_dpi: true,
         // Как в игре: иначе эмулятор Android не находит подходящий режим экрана.
         sample_count: 0,
         ..Default::default()
-    }
-}
-
-/// Холст поверх macroquad: простых фигур в общем наборе пока нет.
-struct Ekran {
-    okno: Viewport,
-}
-
-fn tsvet(t: Tsvet) -> Color {
-    Color::new(
-        f32::from(t.r) / 255.0,
-        f32::from(t.g) / 255.0,
-        f32::from(t.b) / 255.0,
-        t.a,
-    )
-}
-
-impl Holst for Ekran {
-    fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, t: Tsvet) {
-        let (x, y) = self.okno.to_screen(x, y);
-        draw_rectangle(x, y, w * self.okno.scale, h * self.okno.scale, tsvet(t));
-    }
-    fn krug(&mut self, cx: f32, cy: f32, r: f32, t: Tsvet) {
-        self.oval(cx, cy, r, r, t);
-    }
-    fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, t: Tsvet) {
-        // Готовый овал движка всегда из 20 граней: на больших видны углы.
-        let (rx, ry) = (rx * self.okno.scale, ry * self.okno.scale);
-        let graney = (rx.max(ry) / 2.0).clamp(16.0, 72.0) as u16;
-        let (x, y) = self.okno.to_screen(cx, cy);
-        let vershina = |x, y| Vertex::new(x, y, 0.0, 0.0, 0.0, tsvet(t));
-        let mut vertices = vec![vershina(x, y)];
-        vertices.extend((0..graney).map(|i| {
-            let ugol = f32::from(i) * std::f32::consts::TAU / f32::from(graney);
-            vershina(x + rx * ugol.cos(), y + ry * ugol.sin())
-        }));
-        draw_mesh(&Mesh {
-            vertices,
-            indices: (0..graney)
-                .flat_map(|i| [0, i + 1, (i + 1) % graney + 1])
-                .collect(),
-            texture: None,
-        });
-    }
-    fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, tolshchina: f32, t: Tsvet) {
-        let (a, b) = (self.okno.to_screen(x1, y1), self.okno.to_screen(x2, y2));
-        draw_line(a.0, a.1, b.0, b.1, tolshchina * self.okno.scale, tsvet(t));
-    }
-    fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), t: Tsvet) {
-        let p = |(x, y): (f32, f32)| {
-            let (x, y) = self.okno.to_screen(x, y);
-            vec2(x, y)
-        };
-        draw_triangle(p(a), p(b), p(c), tsvet(t));
     }
 }
 
@@ -231,18 +179,20 @@ impl Seans {
     }
 }
 
-/// Пока читается музыка: три кружка по очереди подпрыгивают.
+const ZVEZDA: &str = "obshchee/zvezda.png";
+
+/// Пока читаются картинки или музыка: три звезды по очереди подпрыгивают.
 fn narisovat_zagruzku(h: &mut dyn Holst, vremya: f32) {
     h.pryamougolnik(
         0.0,
         0.0,
         CANVAS_W as f32,
         CANVAS_H as f32,
-        Tsvet::rgb(250, 240, 215),
+        Tsvet::rgb(250, 226, 178),
     );
     for i in 0..3u8 {
-        let y = 540.0 - 40.0 * (vremya * 4.0 - f32::from(i) * 0.7).sin().max(0.0);
-        h.krug(860.0 + 100.0 * f32::from(i), y, 30.0, TYOMNYY);
+        let y = 540.0 - 60.0 * (vremya * 4.0 - f32::from(i) * 0.7).sin().max(0.0);
+        h.kartinka(&Kartinka::nova(ZVEZDA, 810.0 + 150.0 * f32::from(i), y, 110.0));
     }
 }
 
@@ -251,7 +201,7 @@ fn papka_zvukov(argumenty: &[String]) -> String {
     let nazvana = argumenty
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || argumenty[i - 1] != "--snimki"))
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !argumenty[i - 1].starts_with("--")))
         .map(|(_, a)| a.clone())
         .or_else(|| std::env::var_os("GORODOK_RESURSY").map(|v| v.to_string_lossy().into_owned()));
     if let Some(papka) = nazvana {
@@ -268,6 +218,11 @@ fn papka_zvukov(argumenty: &[String]) -> String {
 
 /// Что сейчас на экране.
 enum Mesto {
+    /// Программа только запущена, картинки ещё читаются.
+    Nachalo {
+        chtenie: Vec<Coroutine<()>>,
+        proshlo: f32,
+    },
     /// `proshlo`: сколько секунд меню на экране.
     Menyu {
         proshlo: f32,
@@ -292,7 +247,7 @@ impl Mesto {
             // после похвалы не должен тут же запустить другую аркаду.
             Mesto::Menyu { proshlo } if *proshlo < 0.4 => Vec::new(),
             Mesto::Menyu { .. } => menyu::tseli(),
-            Mesto::Zagruzka { .. } => Vec::new(),
+            Mesto::Nachalo { .. } | Mesto::Zagruzka { .. } => Vec::new(),
             Mesto::Igra(s) => s.tseli(),
         }
     }
@@ -300,11 +255,15 @@ impl Mesto {
 
 /// Дольше этого музыку не ждём: играем без неё.
 const ZHDAT_MUZYKU: f32 = 15.0;
+/// Дольше этого не ждём картинок: какая придёт позже, та позже и появится.
+const ZHDAT_KARTINKI: f32 = 60.0;
 
 /// Режим снимков: какие касания делает игра сама и когда сохраняет экран.
 #[derive(Default)]
 struct Snimki {
     papka: String,
+    /// Играет только эта аркада.
+    tolko: Option<usize>,
     nomer: u32,
     /// Сколько игр уже сыграно, сколько кадров прошло в меню и сколько снимков в этой игре.
     seansov: usize,
@@ -336,11 +295,14 @@ impl Snimki {
                 self.v_menyu += 1;
                 match self.v_menyu {
                     40 if self.seansov == 0 => nazhat(&|t| menyu::vybor(t.id) == Some(Vybor::Stupen(2))),
-                    60 => nazhat(&|t| menyu::vybor(t.id) == Some(Vybor::Arkada(self.seansov))),
+                    60 => {
+                        let nomer = self.tolko.unwrap_or(self.seansov);
+                        nazhat(&|t| menyu::vybor(t.id) == Some(Vybor::Arkada(nomer)))
+                    }
                     _ => None,
                 }
             }
-            Mesto::Zagruzka { .. } => None,
+            Mesto::Nachalo { .. } | Mesto::Zagruzka { .. } => None,
             Mesto::Igra(s) => {
                 // Нажимает на подсказанную цель, но с перерывами: на снимках
                 // видны и промахи, и подсказка, и помощь.
@@ -362,12 +324,14 @@ impl Snimki {
                 let shag = (s.vremya * 60.0) as u32;
                 if s.posle_kontsa.is_some_and(|t| t > 1.5) {
                     self.sohranit(&format!("{}-pohvala", self.seansov));
-                    self.seansov += 1;
+                    self.seansov += if self.tolko.is_some() { ARKADY.len() } else { 1 };
                     self.v_seanse = 0;
                     self.v_menyu = 0;
                     return true;
                 }
-                if s.posle_kontsa.is_none() && shag % 300 == 200 && self.v_seanse < 8 {
+                let (kazhdye, ne_bolshe) = if self.tolko.is_some() { (83, 48) } else { (300, 8) };
+                if s.posle_kontsa.is_none() && shag % kazhdye == kazhdye * 2 / 3 && self.v_seanse < ne_bolshe
+                {
                     self.sohranit(&format!("{}-igra", self.seansov));
                     self.v_seanse += 1;
                 }
@@ -384,14 +348,15 @@ async fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let mut snimki = argumenty
-        .iter()
-        .position(|a| a == "--snimki")
-        .and_then(|i| argumenty.get(i + 1))
-        .map(|p| Snimki {
-            papka: p.clone(),
-            ..Default::default()
-        });
+    let posle = |imya: &str| {
+        let i = argumenty.iter().position(|a| a == imya)?;
+        argumenty.get(i + 1)
+    };
+    let mut snimki = posle("--snimki").map(|p| Snimki {
+        papka: p.clone(),
+        tolko: posle("--tolko").and_then(|kod| ARKADY.iter().position(|a| a.kod == kod)),
+        ..Default::default()
+    });
     if let Some(s) = &snimki {
         if let Err(e) = std::fs::create_dir_all(&s.papka) {
             eprintln!("Не могу создать папку для снимков {}: {e}", s.papka);
@@ -403,11 +368,18 @@ async fn main() {
     let zvuki = Zvuki::novye(papka_zvukov(&argumenty));
     let _chtenie = zvuki.zagruzit_zvuki(kody_vseh_arkad().unwrap_or_default());
 
+    let kartinki = Kartinki::default();
     let mut hudozhnik = Painter::new();
     let mut vvod = Input::new();
     let mut zhesty = Gestures::new();
     let mut chasy = StepClock::new();
-    let mut mesto = Mesto::menyu();
+    // Звёздочки загрузки читаем первыми: они видны, пока читается остальное.
+    let mut poryadok = KARTINKI.to_vec();
+    poryadok.sort_by_key(|kod| *kod != ZVEZDA);
+    let mut mesto = Mesto::Nachalo {
+        chtenie: kartinki.zagruzit(&poryadok, &GEROI),
+        proshlo: 0.0,
+    };
     let mut stupen = 1u8;
     // Окно не активно: игра и музыка стоят. Продолжает возврат в окно или любое
     // касание: в браузере о возврате сообщают не всегда.
@@ -472,10 +444,20 @@ async fn main() {
         let stoit = pauza && matches!(mesto, Mesto::Igra(_));
         let shagov = if stoit { 0 } else { chasy.advance(f64::from(dt)) };
 
-        let mut ekran = Ekran { okno };
+        let mut ekran = Ekran {
+            hudozhnik: &mut hudozhnik,
+            sklad: &kartinki,
+        };
         clear_background(BLACK);
         let mut dalshe = None;
         match &mut mesto {
+            Mesto::Nachalo { chtenie, proshlo } => {
+                *proshlo += dt;
+                narisovat_zagruzku(&mut ekran, vremya);
+                if chtenie.iter().all(Coroutine::is_done) || *proshlo > ZHDAT_KARTINKI {
+                    dalshe = Some(Mesto::menyu());
+                }
+            }
             Mesto::Menyu { proshlo } => {
                 *proshlo += dt;
                 // За кадр меню слушает одно касание: следующее уже не ему.

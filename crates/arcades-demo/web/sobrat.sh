@@ -7,6 +7,11 @@ set -eu
 zvuki=$(realpath "$1")
 kuda=$(realpath -m "$2")
 cd "$(dirname "$0")/.."
+# Папка `assets` на странице каждый раз создаётся заново, поэтому не в папку игры.
+if [ -e "$kuda/Cargo.toml" ] || [ -e "$kuda/.git" ]; then
+    echo "Папка $kuda занята игрой, назовите другую" >&2
+    exit 1
+fi
 # Функции звука движок берёт со страницы, поэтому при сборке их нет.
 RUSTFLAGS="-C link-arg=--import-undefined" cargo build --release --target wasm32-unknown-unknown -p arcades-demo
 cel=$(cargo metadata --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
@@ -23,6 +28,13 @@ cp "$cel/wasm32-unknown-unknown/release/arcades-demo.wasm" "$kuda/"
     cat "$(papka quad-snd)/js/audio.js"
     echo '}());'
 } > "$kuda/dvizhok.js"
+# Картинки аркад и герои лежат на странице так же, как в игре.
+rm -rf "$kuda/assets"
+mkdir -p "$kuda/assets/geroi"
+(cd ../../assets && find arcades \( -name '*.png' -o -name '*.jpg' \) -exec cp --parents '{}' "$kuda/assets/" \;)
+for geroy in belka drakonchik kot enot yozh lenivets; do
+    cp -R "../../assets/geroi/$geroy" "$kuda/assets/geroi/"
+done
 # Какие звуки нужны, говорят таблицы самих аркад.
 fayly=$(cargo run --quiet -p arcades-view --example spisok-zvukov)
 for f in $fayly; do

@@ -11,3 +11,5 @@ arcades-view = { path = "../arcades-view" }
 contract = { path = "../contract" }
 kit = { path = "../kit" }
 macroquad = { workspace = true }
+# Сама программа картинки не разбирает: так у движка включается чтение JPEG (фоны).
+image = { version = "=0.24.9", default-features = false, features = ["jpeg"] }

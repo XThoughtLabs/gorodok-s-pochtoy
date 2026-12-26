@@ -28,6 +28,7 @@ dependencies = [
  "arcades",
  "arcades-view",
  "contract",
+ "image",
  "kit",
  "macroquad",
 ]
@@ -38,6 +39,7 @@ version = "0.0.1"
 dependencies = [
  "arcades",
  "contract",
+ "image",
 ]
 
 [[package]]

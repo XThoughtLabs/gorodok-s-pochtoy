@@ -1,23 +1,24 @@
 //! Меню пробы: плитки аркад и три ступени.
 
-use arcades_view::holst::{Chast, Holst, Tsvet};
-use arcades_view::obshchee::{zvezda, BELYY, TYOMNYY, ZOLOTOY};
-use arcades_view::resursy::ARKADY;
-use arcades_view::{pirozhki, sad};
+use arcades_view::holst::{Chast, Holst, Kartinka, Kukla};
+use arcades_view::obshchee::{self, dyhanie, Geroy};
+use arcades_view::resursy::{ARKADY, GEROI};
+use arcades_view::{karusel, orehopad, pirozhki, podushki, sad, shar};
 use contract::{Shape, Target, TargetId, Trigger};
 
 /// Номера целей: аркады по списку с нуля, ступени с `STUPEN`.
 const STUPEN: u32 = 10;
 
-/// Плитки стоят в два столбца.
-const PLITKA_W: i32 = 600;
+/// Плитки стоят в три столбца. Рамка закрывает края картинки внутри.
+const PLITKA_W: i32 = 440;
 const PLITKA_H: i32 = 340;
-const STUPEN_Y: i32 = 930;
-const STUPEN_R: i32 = 85;
+const RAMKA: f32 = 12.0;
+const STUPEN_Y: i32 = 925;
+const STUPEN_R: i32 = 90;
 
 fn plitka(i: usize) -> (i32, i32) {
-    let (stolbets, ryad) = ((i % 2) as i32, (i / 2) as i32);
-    (320 + stolbets * (PLITKA_W + 80), 60 + ryad * (PLITKA_H + 50))
+    let (stolbets, ryad) = ((i % 3) as i32, (i / 3) as i32);
+    (240 + stolbets * (PLITKA_W + 60), 40 + ryad * (PLITKA_H + 44))
 }
 
 fn stupen_x(i: u32) -> i32 {
@@ -70,82 +71,121 @@ pub fn tseli() -> Vec<Target> {
 }
 
 pub fn narisovat(h: &mut dyn Holst, stupen: u8, vremya: f32) {
-    h.pryamougolnik(0.0, 0.0, 1920.0, 1080.0, Tsvet::rgb(250, 240, 215));
+    h.kartinka(&Kartinka::fon("shar/fon.jpg"));
     for (i, a) in ARKADY.iter().enumerate() {
         let (x, y) = plitka(i);
-        let (x, y, w, vys) = (x as f32, y as f32, PLITKA_W as f32, PLITKA_H as f32);
-        let fon = match a.kod {
-            "shar" => Tsvet::rgb(150, 205, 245),
-            "pirozhki" => Tsvet::rgb(196, 146, 98),
-            "sad" => Tsvet::rgb(170, 218, 135),
-            _ => Tsvet::rgb(244, 222, 184),
-        };
-        h.pryamougolnik(x, y, w, vys, fon);
         let mut chast = Chast {
             h: &mut *h,
-            x: x + w / 2.0,
-            y: y + vys / 2.0,
+            x: (x + PLITKA_W / 2) as f32,
+            y: (y + PLITKA_H / 2) as f32,
             k: 1.0,
         };
-        znachok(&mut chast, a.kod, vremya);
+        // Плитки оживают по-разному, а не хором.
+        znachok(&mut chast, i, a.kod, vremya + i as f32 * 0.9);
+        chast.kartinka(&Kartinka::nova("obshchee/ramka.png", 0.0, 0.0, PLITKA_W as f32));
     }
-    // Ступени: один, два и три кружка; выбранная обведена.
+    // Ступени: одна, две и три звезды; вокруг выбранной сияет кольцо.
     for i in 0..3u8 {
         let (x, y, r) = (stupen_x(u32::from(i)) as f32, STUPEN_Y as f32, STUPEN_R as f32);
         if i + 1 == stupen {
-            h.krug(x, y, r + 18.0, ZOLOTOY);
+            let shirina = (r + 14.0 + 6.0 * dyhanie(vremya * 0.6)) * 420.0 / 176.0;
+            h.kartinka(&Kartinka::nova("obshchee/koltso.png", x, y, shirina));
         }
-        h.krug(x, y, r, BELYY);
+        h.kartinka(&Kartinka::nova("obshchee/krug.png", x, y + 4.0, r * 2.0 * 1.09));
         for k in 0..=i {
-            let dx = (f32::from(k) - f32::from(i) / 2.0) * 44.0;
-            h.krug(x + dx, y, 17.0, TYOMNYY);
+            let dx = (f32::from(k) - f32::from(i) / 2.0) * 46.0;
+            let dy = if i == 2 && k == 1 {
+                -24.0
+            } else {
+                6.0 * f32::from(i)
+            };
+            h.kartinka(&Kartinka::nova("obshchee/zvezda.png", x + dx, y + dy, 56.0));
         }
     }
 }
 
-/// Рисунок аркады на плитке, середина в точке (0, 0).
-fn znachok(h: &mut Chast, kod: &str, vremya: f32) {
-    let kachaetsya = 12.0 * (vremya * 2.0).sin();
+/// Рисунок аркады на плитке, середина в точке (0, 0): её комната, хозяин и
+/// главный предмет.
+fn znachok(h: &mut Chast, nomer: usize, kod: &str, vremya: f32) {
+    let kachaetsya = 10.0 * (vremya * 2.0).sin();
+    // Какая часть фона видна: по высоте весь, по ширине от `levo`.
+    let levo = match kod {
+        "podushki" => 0.26,
+        "pirozhki" => 0.2,
+        _ => 0.13,
+    };
+    let (w, vys) = (PLITKA_W as f32 - 2.0 * RAMKA, PLITKA_H as f32 - 2.0 * RAMKA);
+    let shirina = vys * 16.0 / 9.0;
+    let fon = format!("{kod}/fon.jpg");
+    h.kartinka(&Kartinka::nova(&fon, 0.0, 0.0, shirina).kusok([levo, 0.0, w / shirina, 1.0]));
+    let geroy = |h: &mut Chast, x: f32, y: f32, k: f32| {
+        obshchee::ten(h, x, y, 300.0 * k, 0.9);
+        h.kukla(&Kukla {
+            geroy: GEROI[nomer],
+            dvizhenie: Geroy::STOIT,
+            vremya,
+            x,
+            y,
+            k,
+            zerkalno: false,
+            vidimost: 1.0,
+        });
+    };
     match kod {
         "orehopad" => {
-            // Орех над корзинкой.
-            h.oval(0.0, -70.0 + kachaetsya, 48.0, 58.0, Tsvet::rgb(160, 100, 50));
-            h.oval(0.0, -108.0 + kachaetsya, 52.0, 27.0, Tsvet::rgb(95, 65, 40));
-            h.oval(0.0, 65.0, 130.0, 28.0, Tsvet::rgb(150, 95, 50));
-            h.pryamougolnik(-113.0, 65.0, 226.0, 62.0, Tsvet::rgb(150, 95, 50));
-            h.oval(0.0, 65.0, 110.0, 18.0, Tsvet::rgb(95, 60, 35));
+            geroy(h, -85.0, 148.0, 0.56);
+            h.kartinka(&Kartinka::nova(orehopad::KORZINKA, 95.0, 70.0, 165.0));
+            h.kartinka(
+                &Kartinka::nova(orehopad::OREHI[0], 95.0, -85.0 + kachaetsya, 84.0)
+                    .ugol(0.3 * (vremya * 1.6).sin()),
+            );
         }
         "shar" => {
-            // Шар и искорка.
-            h.pryamougolnik(-60.0, 82.0 + kachaetsya, 60.0, 38.0, Tsvet::rgb(150, 100, 60));
-            h.oval(-30.0, -28.0 + kachaetsya, 90.0, 102.0, Tsvet::rgb(235, 90, 80));
-            h.oval(-30.0, -28.0 + kachaetsya, 42.0, 102.0, Tsvet::rgb(250, 190, 90));
-            zvezda(h, 150.0, -80.0, 48.0, ZOLOTOY);
+            let mut chast = Chast {
+                x: h.x + -40.0 * h.k,
+                y: h.y + 62.0 * h.k,
+                k: h.k * 0.43,
+                h: h.h,
+            };
+            shar::shar_s_drakonchikom(
+                &mut chast,
+                0.0,
+                kachaetsya,
+                &Geroy::novyy("drakonchik").spustya(vremya),
+            );
+            h.kartinka(&Kartinka::nova("obshchee/svet.png", 120.0, -60.0, 190.0));
+            h.kartinka(&Kartinka::nova("shar/iskra.png", 120.0, -60.0, 100.0).k((vremya * 1.5).cos(), 1.0));
         }
         "pirozhki" => {
-            // Сырой пирожок и румяный.
-            for (x, rumyanets, dy) in [(-135.0, 0.0, 0.0), (135.0, 1.0, kachaetsya)] {
-                let mut chast = Chast {
-                    h: &mut *h,
-                    x,
-                    y: dy,
-                    k: 0.85,
-                };
-                pirozhki::pirozhok(&mut chast, rumyanets, 1.0);
-            }
+            geroy(h, -80.0, 150.0, 0.56);
+            h.kartinka(&Kartinka::nova("pirozhki/doska.png", 92.0, 112.0, 190.0));
+            pirozhki::pirozhok(h, 92.0, 82.0, 150.0, vremya * 0.25, 1.0, 1.0);
         }
         "sad" => {
-            // Поникший куст и цветущий.
-            for (x, vyalost, tsvetenie) in [(-130.0, 1.0, 0.0), (130.0, 0.0, 1.0)] {
-                let mut chast = Chast {
-                    h: &mut *h,
-                    x,
-                    y: 0.0,
-                    k: 1.0,
-                };
-                let naklon = if vyalost > 0.0 { 0.0 } else { kachaetsya * 0.5 };
-                sad::kust(&mut chast, vyalost, tsvetenie, naklon, sad::TSVETY[0]);
+            let mut chast = Chast {
+                x: h.x + 95.0 * h.k,
+                y: h.y + 144.0 * h.k,
+                k: h.k * 0.72,
+                h: h.h,
+            };
+            sad::kust(&mut chast, 0.0, 0.0, 0.0, 1.0, kachaetsya * 0.5, 0);
+            geroy(h, -95.0, 150.0, 0.54);
+        }
+        "karusel" => {
+            let mut chast = Chast {
+                x: h.x + 40.0 * h.k,
+                y: h.y - 150.0 * h.k,
+                k: h.k * 0.345,
+                h: h.h,
+            };
+            karusel::karusel(&mut chast, 0.0, 0.0, vremya * 0.09, 0.8);
+            geroy(h, -130.0, 152.0, 0.42);
+        }
+        "podushki" => {
+            for (x, kod) in [(30.0, podushki::PRODAVLENA), (150.0, podushki::PODUSHKA_KOD)] {
+                h.kartinka(&Kartinka::nova(kod, x - 40.0, 104.0, 118.0).k(1.0, 0.7));
             }
+            geroy(h, -105.0, 150.0, 0.54);
         }
         _ => {}
     }

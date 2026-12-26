@@ -17,7 +17,7 @@ pub const ISKRA_R: i32 = 100;
 /// Где может находиться центр искорки (точки холста).
 pub const POLE_X0: i32 = 340;
 pub const POLE_X1: i32 = 1580;
-pub const POLE_Y0: i32 = 300;
+pub const POLE_Y0: i32 = 340;
 pub const POLE_Y1: i32 = 800;
 /// Где шар висит после взлёта.
 pub const SHAR_X: i32 = 960;

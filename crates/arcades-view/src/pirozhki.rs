@@ -1,197 +1,300 @@
-//! Сцена «Пирожки готовы» простыми фигурами.
+//! Сцена «Пирожки готовы»: кот-пекарь за столом, на прилавке доска для готовых.
 
-use crate::holst::{Chast, Holst, Tsvet};
-use crate::obshchee::{plavno, BELYY, TYOMNYY, ZOLOTOY};
+use crate::holst::{Holst, Kartinka, Tsvet};
+use crate::obshchee::{self, dyhanie, plavno, vyskok, Geroy};
 use arcades::pirozhki::{Faza, Vid, KACHANIE, MEST, MESTO_X, MESTO_Y};
+use std::f32::consts::{PI, TAU};
 
-const STENA: Tsvet = Tsvet::rgb(248, 226, 196);
-const PLITKA: Tsvet = Tsvet::rgb(236, 205, 168);
-const STOL: Tsvet = Tsvet::rgb(196, 146, 98);
-const STOL_KRAY: Tsvet = Tsvet::rgb(160, 112, 72);
-const DOSKA: Tsvet = Tsvet::rgb(168, 118, 76);
-const TARELKA: Tsvet = Tsvet::rgb(250, 250, 252);
-const TARELKA_KRAY: Tsvet = Tsvet::rgb(120, 165, 205);
-const PECH: Tsvet = Tsvet::rgb(150, 90, 75);
-const OGON: Tsvet = Tsvet::rgb(255, 165, 70);
-const KOT: Tsvet = Tsvet::rgb(235, 160, 90);
-const KOT_POLOSA: Tsvet = Tsvet::rgb(200, 120, 60);
-const KORZINA: Tsvet = Tsvet::rgb(140, 95, 60);
-/// Сырое тесто и румяная корочка.
-pub const SYROE: Tsvet = Tsvet::rgb(250, 238, 208);
-pub const RUMYANOE: Tsvet = Tsvet::rgb(214, 132, 48);
+/// Фон чуть крупнее холста и прижат к нижнему краю: так стол оказывается под
+/// пирожками.
+const FON: &str = "pirozhki/fon.jpg";
+const FON_K: f32 = 1.12;
+/// Где на картинке фона начинается столешница и где устье печи (точки холста).
+const STOL_NA_FONE: f32 = 530.0 / 864.0;
+const PECH: (f32, f32) = (1082.0, 330.0);
 
-/// Где начинается стол и где стоит тарелка.
-const STOL_Y: f32 = 430.0;
-const TARELKA_Y: f32 = 945.0;
-/// Во сколько раз пирожок на тарелке меньше, чем на столе.
-const NA_TARELKE: f32 = 0.55;
+/// Насколько рисунок пирожка ниже середины его зоны и какой он ширины.
+const PIROZHOK_NIZHE: f32 = 38.0;
+pub const PIROZHOK: f32 = 292.0;
+pub const NA_DOSKE: f32 = 156.0;
+const DOSKA_Y: f32 = 948.0;
 /// Корзина кота: туда он убирает пирожок, который долго ждал.
-pub const KORZINA_X: f32 = 1200.0;
-pub const KORZINA_Y: f32 = 398.0;
+pub const KORZINA_X: f32 = 720.0;
+pub const KORZINA_Y: f32 = 578.0;
 /// За сколько шагов до готовности пирожок начинает румяниться. Дольше нельзя:
 /// ребёнок уже видит румяный пирожок, а по правилам он ещё сырой.
 const RUMYANETS: f32 = 18.0;
+pub const RUMYANYY: &str = "pirozhki/rumyanyy-pered.png";
+pub const SYROY: &str = "pirozhki/syroy-pered.png";
 
-/// Место пирожка номер `i` на тарелке, где их всего `vsego`.
-pub fn mesto_na_tarelke(i: u32, vsego: u32) -> (f32, f32) {
-    let shag = (820.0 / vsego.max(1) as f32).min(165.0);
-    let nachalo = 960.0 - shag * vsego.saturating_sub(1) as f32 / 2.0;
-    (nachalo + shag * i as f32, TARELKA_Y - 22.0)
+/// Место пирожка номер `i` на доске, где их всего `vsego`: до трёх в один ряд,
+/// больше в два, ближний ряд поверх дальнего.
+pub fn mesto_na_doske(i: u32, vsego: u32) -> (f32, f32) {
+    let v_ryad = |i: u32, n: u32, shag: f32| 960.0 + shag * (i as f32 - (n.max(1) - 1) as f32 / 2.0);
+    if vsego <= 3 {
+        return (v_ryad(i, vsego, 168.0), DOSKA_Y - 26.0);
+    }
+    let dalnih = vsego.div_ceil(2);
+    if i < dalnih {
+        (v_ryad(i, dalnih, 160.0), DOSKA_Y - 52.0)
+    } else {
+        (v_ryad(i - dalnih, vsego - dalnih, 160.0), DOSKA_Y - 2.0)
+    }
 }
 
-pub fn narisovat(h: &mut dyn Holst, v: &Vid, vremya: f32) {
-    // Пекарня: стена, печь, стол.
-    h.pryamougolnik(0.0, 0.0, 1920.0, 1080.0, STENA);
-    for i in 0..8 {
-        h.pryamougolnik(240.0 * i as f32 - 4.0, 0.0, 8.0, STOL_Y, PLITKA);
-    }
-    h.pryamougolnik(0.0, 210.0, 1920.0, 8.0, PLITKA);
-    pech(h, 720.0, 300.0, vremya);
+/// То, что сцена помнит сама для плавности. На игру не влияет.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stsena {
+    kot: Geroy,
+    sobrano: u32,
+    /// Сколько секунд назад последний пирожок лёг на доску.
+    lyog_nazad: f32,
+    /// Сколько шагов румяный пирожок уже показывал себя.
+    gotov: f32,
+}
 
-    let proshlo = |ostalos: u32| v.faza_vsego.saturating_sub(ostalos) as f32;
-    let dolya = |ostalos: u32| proshlo(ostalos) / v.faza_vsego.max(1) as f32;
-
-    // Кот смотрит на румяный пирожок и качает головой, если нажали на сырой.
-    let kuda = match v.faza {
-        Faza::Gotov { mesto, .. } => Some(MESTO_X[usize::from(mesto)] as f32),
-        _ => None,
-    };
-    let kachka = v.kachaetsya.iter().copied().max().unwrap_or(0) as f32;
-    kot(
-        h,
-        KORZINA_X,
-        290.0,
-        kuda,
-        10.0 * (kachka * 0.6).sin() * kachka / KACHANIE as f32,
-    );
-    // Стол закрывает кота по пояс, корзина стоит на краю стола.
-    h.pryamougolnik(0.0, STOL_Y, 1920.0, 1080.0 - STOL_Y, STOL);
-    h.pryamougolnik(0.0, STOL_Y, 1920.0, 14.0, STOL_KRAY);
-    korzina(h, KORZINA_X, KORZINA_Y);
-
-    tarelka(h, v.tsel);
-    for i in 0..v.sobrano {
-        let (x, y) = mesto_na_tarelke(i, v.tsel);
-        pirozhok(
-            &mut Chast {
-                h,
-                x,
-                y,
-                k: NA_TARELKE,
-            },
-            1.0,
-            1.0,
-        );
-    }
-
-    // Пирожки на столе.
-    for m in 0..MEST {
-        let (x, y) = (MESTO_X[usize::from(m)] as f32, MESTO_Y as f32);
-        h.oval(x, y + 62.0, 165.0, 62.0, STOL_KRAY.s_prozrachnostyu(0.55));
-        h.oval(x, y + 50.0, 165.0, 62.0, DOSKA);
-        if !v.na_stole(m) {
-            continue;
+impl Default for Stsena {
+    fn default() -> Self {
+        Stsena {
+            kot: Geroy::novyy("kot"),
+            sobrano: 0,
+            lyog_nazad: 60.0,
+            gotov: 0.0,
         }
-        let mut rumyanets = 0.0;
-        let mut razmer = 1.0;
-        match v.faza {
-            Faza::Pechyotsya { mesto, ostalos } => {
-                if mesto == m {
-                    // Румянец начинается чуть раньше готовности, чтобы цвет не прыгал.
-                    rumyanets = 0.4 * (1.0 - ostalos as f32 / RUMYANETS).max(0.0);
-                }
-                if v.posledniy.is_some_and(|i| i.mesto == m) {
-                    // Новый пирожок ложится на пустое место.
-                    razmer = plavno(proshlo(ostalos) / 18.0);
-                }
+    }
+}
+
+impl Stsena {
+    pub fn obnovit(&mut self, v: &Vid, dt: f32) {
+        self.lyog_nazad += dt.max(0.0);
+        if v.sobrano != self.sobrano {
+            self.sobrano = v.sobrano;
+            self.lyog_nazad = 0.0;
+        }
+        if let Faza::Gotov { ostalos, .. } = v.faza {
+            self.gotov = v.faza_vsego.saturating_sub(ostalos) as f32;
+        }
+        let dvizhenie = match v.faza {
+            Faza::NaTarelku { .. } | Faza::Konets => Geroy::RAD,
+            // Пирожок ещё сырой или остыл: кот что-то говорит ребёнку.
+            Faza::Ubiraet { .. } => "govorit",
+            _ if v.kachaetsya.iter().any(|&k| k > 0) => "govorit",
+            Faza::Gotov { .. } => Geroy::MASHET,
+            _ => Geroy::STOIT,
+        };
+        self.kot.delaet(dvizhenie, dt);
+    }
+
+    pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
+        let fon = Kartinka::nova(FON, 960.0, 1080.0, 1920.0 * FON_K);
+        h.kartinka(&fon.opora(0.5, 1.0));
+        h.kartinka(
+            &Kartinka::nova(
+                "obshchee/svet.png",
+                PECH.0,
+                PECH.1,
+                520.0 + 40.0 * (vremya * 3.1).sin() * (vremya * 1.9).cos(),
+            )
+            .tsvet(Tsvet::rgb(255, 190, 110).s_prozrachnostyu(0.55 + 0.15 * (vremya * 2.3).sin())),
+        );
+        let proshlo = |ostalos: u32| v.faza_vsego.saturating_sub(ostalos) as f32;
+        let dolya = |ostalos: u32| proshlo(ostalos) / v.faza_vsego.max(1) as f32;
+
+        // Стол закрывает кота по пояс: поверх кота ещё раз рисуем низ фона.
+        self.kot.narisovat(h, KORZINA_X - 10.0, 745.0, 1.08, false);
+        h.kartinka(
+            &fon.opora(0.5, 1.0)
+                .kusok([0.0, STOL_NA_FONE, 1.0, 1.0 - STOL_NA_FONE]),
+        );
+        obshchee::ten(h, KORZINA_X, KORZINA_Y + 48.0, 230.0, 0.8);
+        h.kartinka(&Kartinka::nova(
+            "pirozhki/korzina.png",
+            KORZINA_X,
+            KORZINA_Y,
+            200.0,
+        ));
+        prilavok(h);
+        for i in 0..v.tsel {
+            let (x, y) = mesto_na_doske(i, v.tsel);
+            if i < v.sobrano {
+                let k = if i + 1 == v.sobrano {
+                    // Лёг и мягко спружинил.
+                    let t = self.lyog_nazad;
+                    1.0 + 0.16 * (t * 16.0).cos() * (1.0 - t / 0.5).max(0.0)
+                } else {
+                    1.0
+                };
+                obshchee::ten(h, x, y + 28.0, NA_DOSKE * 1.05, 0.7);
+                h.kartinka(&Kartinka::nova(RUMYANYY, x, y, NA_DOSKE).k(2.0 - k, k));
+            } else {
+                h.kartinka(
+                    &Kartinka::nova(RUMYANYY, x, y, NA_DOSKE)
+                        .tsvet(Tsvet::rgb(90, 50, 20).s_prozrachnostyu(0.22)),
+                );
             }
-            Faza::Gotov { mesto, ostalos, sam } if mesto == m => {
-                let d = plavno(proshlo(ostalos) / 14.0);
-                rumyanets = 0.4 + 0.6 * d;
-                siyanie(h, x, y, d, vremya, sam);
+        }
+
+        // Пирожки на столе, каждый на своей дощечке.
+        for m in 0..MEST {
+            let (x, y) = (MESTO_X[usize::from(m)] as f32, MESTO_Y as f32 + PIROZHOK_NIZHE);
+            obshchee::ten(h, x, y + 62.0, 400.0, 0.8);
+            h.kartinka(&Kartinka::nova("pirozhki/doska.png", x, y + 38.0, 350.0));
+            if !v.na_stole(m) {
+                continue;
+            }
+            let mut rumyanets = 0.0;
+            let mut razmer = 1.0;
+            let mut podprygnul = 0.0;
+            let mut povorot = 0.0;
+            match v.faza {
+                Faza::Pechyotsya { mesto, ostalos } => {
+                    if mesto == m {
+                        // Румянец начинается чуть раньше готовности, чтобы цвет не прыгал.
+                        rumyanets = 0.4 * (1.0 - ostalos as f32 / RUMYANETS).max(0.0);
+                    }
+                    if v.posledniy.is_some_and(|i| i.mesto == m) {
+                        // Новый пирожок ложится на пустое место.
+                        razmer = vyskok(proshlo(ostalos) / 22.0);
+                    }
+                }
+                Faza::Gotov { mesto, ostalos, sam } if mesto == m => {
+                    (podprygnul, povorot, rumyanets) = pokaz(proshlo(ostalos), vremya);
+                    siyanie(h, x, y, plavno(proshlo(ostalos) / 14.0), vremya, sam);
+                }
+                _ => {}
+            }
+            let k = v.kachaetsya[usize::from(m)] as f32 / KACHANIE as f32;
+            if k > 0.0 {
+                // Сырой пирожок от касания переворачивается и ложится обратно.
+                povorot = 1.0 - k;
+                podprygnul = 40.0 * (PI * k).sin();
+            }
+            pirozhok(h, x, y - podprygnul, PIROZHOK * razmer, povorot, rumyanets, 1.0);
+            if rumyanets > 0.5 {
+                par(h, x, y - 90.0 - podprygnul, vremya);
+            }
+        }
+
+        // Пирожок в пути, поверх всего. Он улетает с той высоты и тем боком,
+        // какими его застало касание.
+        let (vysota, bok, _) = pokaz(self.gotov, vremya);
+        match v.faza {
+            Faza::NaTarelku { mesto, ostalos } => {
+                let d = plavno(dolya(ostalos));
+                let (kx, ky) = mesto_na_doske(v.sobrano, v.tsel);
+                let (x, y) = duga(mesto, kx, ky, d, 190.0);
+                let shirina = PIROZHOK + (NA_DOSKE - PIROZHOK) * d;
+                let rumyanets = pokaz(self.gotov + proshlo(ostalos), vremya).2;
+                pirozhok(
+                    h,
+                    x,
+                    y - vysota * (1.0 - d),
+                    shirina,
+                    bok + (2.0 - bok) * d,
+                    rumyanets,
+                    1.0,
+                );
+            }
+            Faza::Ubiraet { mesto, ostalos } => {
+                let d = plavno(dolya(ostalos));
+                let (x, y) = duga(mesto, KORZINA_X, KORZINA_Y - 26.0, d, 120.0);
+                // У самой корзины пирожок скрывается в ней.
+                let vidimost = ((1.0 - d) * 5.0).min(1.0);
+                pirozhok(
+                    h,
+                    x,
+                    y - vysota * (1.0 - d),
+                    PIROZHOK * (1.0 - 0.6 * d),
+                    bok + d,
+                    1.0,
+                    vidimost,
+                );
             }
             _ => {}
         }
-        let k = v.kachaetsya[usize::from(m)] as f32;
-        let sdvig = 22.0 * (k * 0.7).sin() * k / KACHANIE as f32;
-        let gotov = rumyanets > 0.5;
-        let prygaet = if gotov {
-            10.0 * (vremya * 4.0).sin().abs()
-        } else {
-            0.0
-        };
-        pirozhok(
-            &mut Chast {
-                h,
-                x: x + sdvig,
-                y: y - prygaet,
-                k: razmer,
-            },
-            rumyanets,
-            1.0,
-        );
-        if gotov {
-            par(h, x, y - 105.0, vremya);
+        if v.sobrano > 0 {
+            let (x, y) = mesto_na_doske(v.sobrano - 1, v.tsel);
+            obshchee::bryzgi(h, x, y, 170.0, self.lyog_nazad / 0.8);
         }
     }
+}
 
-    // Пирожок в пути, поверх всего.
-    match v.faza {
-        Faza::NaTarelku { mesto, ostalos } => {
-            let d = plavno(dolya(ostalos));
-            let (kx, ky) = mesto_na_tarelke(v.sobrano, v.tsel);
-            let (x, y) = duga(mesto, kx, ky, d, 150.0);
-            let k = 1.0 + (NA_TARELKE - 1.0) * d;
-            pirozhok(&mut Chast { h, x, y, k }, 1.0, 1.0);
-        }
-        Faza::Ubiraet { mesto, ostalos } => {
-            let d = plavno(dolya(ostalos));
-            let (x, y) = duga(mesto, KORZINA_X, KORZINA_Y - 20.0, d, 90.0);
-            // У самой корзины пирожок скрывается в ней.
-            let vidimost = ((1.0 - d) * 5.0).min(1.0);
-            pirozhok(
-                &mut Chast {
-                    h,
-                    x,
-                    y,
-                    k: 1.0 - 0.6 * d,
-                },
-                1.0,
-                vidimost,
-            );
-        }
-        _ => {}
-    }
+/// Готовый пирожок подпрыгивает и показывает румяные бока. Что с ним через
+/// `proshlo` шагов: насколько он поднялся, повернулся и подрумянился.
+fn pokaz(proshlo: f32, vremya: f32) -> (f32, f32, f32) {
+    let d = (proshlo / 48.0).min(1.0);
+    let dyshit = 9.0 * dyhanie(vremya) * plavno((proshlo - 40.0) / 20.0);
+    (
+        85.0 * (PI * d).sin() + dyshit,
+        plavno(d),
+        0.4 + 0.6 * plavno(proshlo / 14.0),
+    )
+}
+
+/// Ближний прилавок и доска для готовых пирожков. Прилавок это та же
+/// столешница с фона, только ближе и крупнее.
+fn prilavok(h: &mut dyn Holst) {
+    let kusok = [0.11, STOL_NA_FONE, 0.78, 150.0 / 864.0];
+    h.kartinka(
+        &Kartinka::nova(FON, 960.0, 850.0, 1920.0 / kusok[2])
+            .opora(0.5, 0.0)
+            .kusok(kusok),
+    );
+    obshchee::ten(h, 960.0, DOSKA_Y + 82.0, 760.0, 0.9);
+    h.kartinka(&Kartinka::nova("pirozhki/doska.png", 960.0, DOSKA_Y, 660.0));
 }
 
 /// Путь от места на столе к точке (`kx`, `ky`) с подъёмом посередине.
 fn duga(mesto: u8, kx: f32, ky: f32, d: f32, podyom: f32) -> (f32, f32) {
-    let (x0, y0) = (MESTO_X[usize::from(mesto)] as f32, MESTO_Y as f32);
+    let (x0, y0) = (
+        MESTO_X[usize::from(mesto)] as f32,
+        MESTO_Y as f32 + PIROZHOK_NIZHE,
+    );
     (
         x0 + (kx - x0) * d,
         y0 + (ky - y0) * d - podyom * 4.0 * d * (1.0 - d),
     )
 }
 
-/// Пирожок серединой в точке (0, 0). `rumyanets`: 0 сырой, 1 румяный.
-pub fn pirozhok(h: &mut dyn Holst, rumyanets: f32, vidimost: f32) {
-    let testo = SYROE.smes(RUMYANOE, rumyanets);
-    let ten = testo.smes(TYOMNYY, 0.22);
-    let svet = testo.smes(BELYY, 0.35);
-    h.oval(0.0, 12.0, 138.0, 86.0, ten.s_prozrachnostyu(vidimost));
-    h.oval(0.0, 0.0, 134.0, 82.0, testo.s_prozrachnostyu(vidimost));
-    h.oval(-34.0, -30.0, 62.0, 24.0, svet.s_prozrachnostyu(0.7 * vidimost));
-    // Защипы по шву.
-    for i in 0..5 {
-        let x = -80.0 + 40.0 * i as f32;
-        let y = -4.0 - 10.0 * (1.0 - (x / 80.0).powi(2));
-        h.liniya(
-            x - 9.0,
-            y - 16.0,
-            x + 9.0,
-            y + 16.0,
-            7.0,
-            ten.s_prozrachnostyu(vidimost),
+/// Пирожок серединой в точке. `povorot`: сколько оборотов он сделал вокруг
+/// себя, 0 и 1 это вид спереди. `rumyanets`: 0 сырой, 1 румяный.
+pub fn pirozhok(
+    h: &mut dyn Holst,
+    x: f32,
+    y: f32,
+    shirina: f32,
+    povorot: f32,
+    rumyanets: f32,
+    vidimost: f32,
+) {
+    // Ширина видов на картинках: спереди, сбоку, снизу.
+    const VIDY: [f32; 3] = [343.0, 161.0, 341.0];
+    let (s, c) = (povorot * TAU).sin_cos();
+    let vid = match (c.abs() >= s.abs(), c >= 0.0) {
+        (true, true) => 0,
+        (false, _) => 1,
+        (true, false) => 2,
+    };
+    // Видимая ширина меняется плавно, поэтому смена картинок не заметна.
+    let vidno = VIDY[0] * c.abs() + VIDY[1] * s.abs();
+    let storona = if vid == 1 && s < 0.0 { -1.0 } else { 1.0 };
+    let mut sloy = |kody: [&'static str; 3], a: f32| {
+        h.kartinka(
+            &Kartinka::nova(kody[vid], x, y, shirina * VIDY[vid] / VIDY[0])
+                .k(storona * vidno / VIDY[vid], 1.0)
+                .vidimost(a),
+        );
+    };
+    if rumyanets < 1.0 {
+        sloy(
+            [SYROY, "pirozhki/syroy-bok.png", "pirozhki/syroy-niz.png"],
+            vidimost,
+        );
+    }
+    if rumyanets > 0.0 {
+        sloy(
+            [RUMYANYY, "pirozhki/rumyanyy-bok.png", "pirozhki/rumyanyy-niz.png"],
+            vidimost * rumyanets,
         );
     }
 }
@@ -199,95 +302,25 @@ pub fn pirozhok(h: &mut dyn Holst, rumyanets: f32, vidimost: f32) {
 /// Тёплый свет вокруг румяного пирожка: дышит медленно, не мигает.
 fn siyanie(h: &mut dyn Holst, x: f32, y: f32, d: f32, vremya: f32, sam: bool) {
     let puls = 0.5 + 0.5 * (vremya * 2.5).sin();
-    let sila = if sam { 0.55 } else { 0.38 };
-    h.krug(x, y, 165.0 + 12.0 * puls, ZOLOTOY.s_prozrachnostyu(sila * d));
-    h.krug(x, y, 140.0, BELYY.s_prozrachnostyu(0.35 * d));
+    let sila = if sam { 1.0 } else { 0.8 };
+    h.kartinka(
+        &Kartinka::nova("obshchee/svet.png", x, y, 560.0 + 40.0 * puls)
+            .k(1.0, 0.8)
+            .vidimost(sila * d),
+    );
 }
 
-/// Три струйки пара поднимаются и тают.
+/// Струйки пара поднимаются и тают.
 fn par(h: &mut dyn Holst, x: f32, y: f32, vremya: f32) {
-    for i in 0..6 {
-        let t = (vremya * 0.7 + i as f32 / 6.0).fract();
-        let dx = -44.0 + 44.0 * (i % 3) as f32 + 12.0 * (t * 6.0 + i as f32).sin();
-        let vidno = 0.75 * (1.0 - t) * (t * 6.0).min(1.0);
-        h.krug(
-            x + dx,
-            y - 85.0 * t,
-            12.0 + 12.0 * t,
-            BELYY.s_prozrachnostyu(vidno),
+    for i in 0..6u8 {
+        let f = f32::from(i);
+        let t = (vremya * 0.6 + f / 6.0).fract();
+        let dx = -56.0 + 56.0 * (f % 3.0) + 14.0 * (t * 6.0 + f).sin();
+        let vidno = 0.9 * (1.0 - t) * (t * 6.0).min(1.0);
+        h.kartinka(
+            &Kartinka::nova("pirozhki/par.png", x + dx, y - 110.0 * t, 60.0 + 50.0 * t)
+                .k(0.7, 1.3)
+                .vidimost(vidno),
         );
     }
-}
-
-fn tarelka(h: &mut dyn Holst, vsego: u32) {
-    h.oval(
-        960.0,
-        TARELKA_Y + 14.0,
-        500.0,
-        92.0,
-        STOL_KRAY.s_prozrachnostyu(0.55),
-    );
-    h.oval(960.0, TARELKA_Y, 500.0, 92.0, TARELKA_KRAY);
-    h.oval(960.0, TARELKA_Y - 3.0, 484.0, 82.0, TARELKA);
-    // Пустые места: видно, сколько пирожков ещё нужно.
-    for i in 0..vsego {
-        let (x, y) = mesto_na_tarelke(i, vsego);
-        h.oval(x, y + 4.0, 68.0, 40.0, TARELKA_KRAY.s_prozrachnostyu(0.3));
-    }
-}
-
-fn pech(h: &mut dyn Holst, x: f32, y: f32, vremya: f32) {
-    h.pryamougolnik(x - 130.0, y - 110.0, 260.0, 250.0, PECH);
-    h.oval(x, y - 110.0, 130.0, 50.0, PECH);
-    let zhar = 0.75 + 0.15 * (vremya * 1.7).sin();
-    h.pryamougolnik(x - 88.0, y - 60.0, 176.0, 110.0, TYOMNYY);
-    h.pryamougolnik(x - 78.0, y - 50.0, 156.0, 90.0, OGON.s_prozrachnostyu(zhar));
-    h.pryamougolnik(x - 88.0, y + 66.0, 176.0, 14.0, TYOMNYY);
-}
-
-fn korzina(h: &mut dyn Holst, x: f32, y: f32) {
-    h.oval(x, y, 96.0, 26.0, KORZINA);
-    h.pryamougolnik(x - 88.0, y, 176.0, 46.0, KORZINA);
-    h.oval(x, y - 2.0, 80.0, 17.0, KORZINA.smes(TYOMNYY, 0.6));
-}
-
-/// Кот-пекарь за столом. `kuda`: на что он смотрит; `povorot`: сдвиг головы.
-fn kot(h: &mut dyn Holst, x: f32, y: f32, kuda: Option<f32>, povorot: f32) {
-    h.oval(x, y + 120.0, 92.0, 80.0, KOT);
-    let gx = x + povorot;
-    for storona in [-1.0f32, 1.0] {
-        h.treugolnik(
-            (gx + storona * 72.0, y - 95.0),
-            (gx + storona * 70.0, y - 20.0),
-            (gx + storona * 20.0, y - 58.0),
-            KOT,
-        );
-    }
-    h.oval(gx, y, 82.0, 70.0, KOT);
-    for dx in [-22.0f32, 0.0, 22.0] {
-        h.liniya(gx + dx, y - 62.0, gx + dx * 0.8, y - 36.0, 8.0, KOT_POLOSA);
-    }
-    // Глаза: зрачки косят на румяный пирожок.
-    let vzglyad = kuda.map_or(0.0, |k| ((k - x) / 60.0).clamp(-8.0, 8.0));
-    let vniz = if kuda.is_some() { 6.0 } else { 0.0 };
-    for storona in [-1.0f32, 1.0] {
-        h.oval(gx + storona * 30.0, y - 6.0, 17.0, 20.0, BELYY);
-        h.krug(gx + storona * 30.0 + vzglyad, y - 6.0 + vniz, 10.0, TYOMNYY);
-        for dy in [16.0f32, 28.0] {
-            h.liniya(
-                gx + storona * 34.0,
-                y + 22.0,
-                gx + storona * 96.0,
-                y + dy,
-                3.0,
-                TYOMNYY.s_prozrachnostyu(0.6),
-            );
-        }
-    }
-    h.treugolnik(
-        (gx - 10.0, y + 14.0),
-        (gx + 10.0, y + 14.0),
-        (gx, y + 26.0),
-        Tsvet::rgb(225, 110, 110),
-    );
 }

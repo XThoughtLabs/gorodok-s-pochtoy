@@ -1,116 +1,192 @@
-//! Сцена «Полёта на шаре» простыми фигурами.
+//! Сцена «Полёта на шаре»: дракончик в корзине ловит искорки.
 
-use crate::holst::{Holst, Tsvet};
-use crate::obshchee::{mesto_schyota, plavno, zvezda, BELYY, ZOLOTOY};
-use arcades::shar::{Faza, SostoyanieIskry, Vid, DOLEY};
-
-const NEBO_VERH: Tsvet = Tsvet::rgb(120, 190, 240);
-const NEBO_NIZ: Tsvet = Tsvet::rgb(190, 225, 250);
-const TRAVA: Tsvet = Tsvet::rgb(120, 190, 110);
-const SHAR: Tsvet = Tsvet::rgb(235, 90, 80);
-const SHAR_POLOSA: Tsvet = Tsvet::rgb(250, 190, 90);
-const KORZINA: Tsvet = Tsvet::rgb(150, 100, 60);
-const DYMOK: Tsvet = Tsvet::rgb(150, 160, 175);
+use crate::holst::{Holst, Kartinka, Tsvet, BELYY};
+use crate::obshchee::{self, dyhanie, plavno, vyskok, Geroy};
+use arcades::shar::{Faza, Iskra, SostoyanieIskry, Vid, DOLEY};
+use std::f32::consts::TAU;
 
 /// На сколько точек шар опущен, пока стоит на земле.
-const NA_ZEMLE: f32 = 260.0;
+const NA_ZEMLE: f32 = 245.0;
+/// Ширина шара с корзиной и точка на картинке, которой он прилетает к искорке:
+/// это голова дракончика, искорку ловит он.
+const SHAR: f32 = 336.0;
+const OPORA: (f32, f32) = (0.5, 0.707);
+/// Дракончик: насколько его ступни ниже этой точки и какого он размера.
+const STUPNI: f32 = 133.0;
+const DRAKONCHIK: f32 = 0.442;
+const ISKRA: f32 = 176.0;
+pub const ISKRA_KOD: &str = "shar/iskra.png";
 
-pub fn narisovat(h: &mut dyn Holst, v: &Vid, vremya: f32) {
-    h.pryamougolnik(0.0, 0.0, 1920.0, 540.0, NEBO_VERH);
-    h.pryamougolnik(0.0, 540.0, 1920.0, 540.0, NEBO_NIZ);
-    // Облака медленно плывут и возвращаются с другого края.
-    for (i, (x0, y, razmer)) in [(200.0, 330.0, 1.0f32), (900.0, 300.0, 0.7), (1500.0, 420.0, 1.2)]
+/// То, что сцена помнит сама для плавности. На игру не влияет.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stsena {
+    drakonchik: Geroy,
+    sobrano: u32,
+    /// Сколько секунд назад собрана последняя искорка.
+    sobrana_nazad: f32,
+    /// Искорка: размер, яркость и угол поворота. Меняются плавно, даже если
+    /// её коснулись в самый первый миг.
+    razmer: f32,
+    yarkost: f32,
+    ugol: f32,
+}
+
+impl Default for Stsena {
+    fn default() -> Self {
+        Stsena {
+            drakonchik: Geroy::novyy("drakonchik"),
+            sobrano: 0,
+            sobrana_nazad: 60.0,
+            razmer: 0.0,
+            yarkost: 1.0,
+            ugol: 0.0,
+        }
+    }
+}
+
+/// Доли точки холста в точки.
+fn tochka(x: i32, y: i32) -> (f32, f32) {
+    (x as f32 / DOLEY as f32, y as f32 / DOLEY as f32)
+}
+
+impl Stsena {
+    pub fn obnovit(&mut self, v: &Vid, dt: f32) {
+        let dt = dt.max(0.0);
+        if v.sobrano < self.sobrano {
+            // Началась новая игра.
+            *self = Self::default();
+        }
+        self.sobrana_nazad += dt;
+        if v.sobrano != self.sobrano {
+            self.sobrano = v.sobrano;
+            self.sobrana_nazad = 0.0;
+        }
+        // Каким станет размер и яркость, и на сколько искорка повернётся за секунду.
+        let iskra = match v.faza {
+            Faza::Iskra(Iskra {
+                sostoyanie: SostoyanieIskry::Plyvet { ostalos },
+                ..
+            }) => {
+                let proshlo = v.faza_vsego.saturating_sub(ostalos) as f32;
+                // Под конец жизни искорка плавно тускнеет, без мигания.
+                Some((
+                    vyskok(proshlo / 24.0),
+                    (ostalos as f32 / 120.0).clamp(0.5, 1.0),
+                    0.4,
+                ))
+            }
+            Faza::Iskra(Iskra {
+                sostoyanie: SostoyanieIskry::Nazhata { .. },
+                ..
+            }) => Some((1.15, 1.0, 0.0)),
+            Faza::Iskra(_) => Some((1.15, 1.0, 1.5)),
+            _ => None,
+        };
+        if let Some((razmer, yarkost, vertitsya)) = iskra {
+            let blizhe = (dt * 14.0).min(1.0);
+            self.razmer += (razmer - self.razmer) * blizhe;
+            self.yarkost += (yarkost - self.yarkost) * blizhe;
+            self.ugol += vertitsya * dt;
+        } else {
+            (self.razmer, self.yarkost) = (0.0, 1.0);
+        }
+        let dvizhenie = match v.faza {
+            // Огонёк дракончика греет шар: на взлёте и пока он летит к искорке.
+            Faza::Vzlet(_)
+            | Faza::Iskra(Iskra {
+                sostoyanie: SostoyanieIskry::Nazhata { .. },
+                ..
+            }) => "pyhaet-ogonkom",
+            Faza::Konets | Faza::Posadka(_) => Geroy::RAD,
+            Faza::Pauza(_) if v.posledniy.is_some_and(|s| s.sobrana) => Geroy::RAD,
+            _ => Geroy::STOIT,
+        };
+        self.drakonchik.delaet(dvizhenie, dt);
+    }
+
+    pub fn narisovat(&self, h: &mut dyn Holst, v: &Vid, vremya: f32) {
+        h.kartinka(&Kartinka::fon("shar/fon.jpg"));
+        // Облака медленно плывут и возвращаются с другого края.
+        for (i, (x0, y, shirina)) in [
+            (200.0, 300.0, 300.0f32),
+            (900.0, 235.0, 210.0),
+            (1500.0, 450.0, 360.0),
+        ]
         .into_iter()
         .enumerate()
-    {
-        let x = (x0 + vremya * (8.0 + 4.0 * i as f32)) % 2300.0 - 190.0;
-        oblako(h, x, y, razmer);
-    }
-    h.oval(960.0, 1080.0, 1300.0, 110.0, TRAVA);
-    // Счёт: звёздочки.
-    for i in 0..v.tsel {
-        let (x, y) = mesto_schyota(i, v.tsel);
-        let tsvet = if i < v.sobrano {
-            ZOLOTOY
-        } else {
-            BELYY.s_prozrachnostyu(0.45)
+        {
+            let x = (x0 + vremya * (8.0 + 4.0 * i as f32)) % 2300.0 - 190.0;
+            h.kartinka(&Kartinka::nova("shar/oblako.png", x, y, shirina).vidimost(0.92));
+        }
+        let dolya = |ostalos: u32| ostalos as f32 / v.faza_vsego.max(1) as f32;
+        let opushchen = match v.faza {
+            Faza::NeNachata | Faza::Konets => NA_ZEMLE,
+            Faza::Vzlet(ostalos) => NA_ZEMLE * plavno(dolya(ostalos)),
+            Faza::Posadka(ostalos) => NA_ZEMLE * plavno(1.0 - dolya(ostalos)),
+            _ => 0.0,
         };
-        zvezda(h, x, y, 48.0, tsvet);
-    }
-    let dolya = |ostalos: u32| ostalos as f32 / v.faza_vsego.max(1) as f32;
-    let opushchen = match v.faza {
-        Faza::NeNachata | Faza::Konets => NA_ZEMLE,
-        Faza::Vzlet(ostalos) => NA_ZEMLE * plavno(dolya(ostalos)),
-        Faza::Posadka(ostalos) => NA_ZEMLE * plavno(1.0 - dolya(ostalos)),
-        _ => 0.0,
-    };
-    let (sx, sy) = (v.shar_x as f32 / DOLEY as f32, v.shar_y as f32 / DOLEY as f32);
-    // След последней искорки, пока идёт пауза.
-    if let (Faza::Pauza(ostalos), Some(s)) = (v.faza, v.posledniy) {
-        let d = dolya(ostalos);
-        let (x, y) = (s.x as f32 / DOLEY as f32, s.y as f32 / DOLEY as f32);
-        if s.sobrana {
-            for i in 0..6 {
-                let ugol = i as f32 * std::f32::consts::PI / 3.0;
-                let r = 60.0 + 120.0 * (1.0 - d);
-                zvezda(
-                    h,
-                    x + r * ugol.cos(),
-                    y + r * ugol.sin(),
-                    22.0,
-                    ZOLOTOY.s_prozrachnostyu(d),
+        // Чем выше шар, тем слабее он качается и тем бледнее тень на траве.
+        let v_vozduhe = 1.0 - opushchen / NA_ZEMLE;
+        let kachanie = 7.0 * (vremya * 1.5).sin() * v_vozduhe;
+        let (x, y) = tochka(v.shar_x, v.shar_y);
+        obshchee::ten(h, x, 1020.0, 330.0, 0.75 - 0.55 * v_vozduhe);
+        shar_s_drakonchikom(h, x, y + opushchen + kachanie, &self.drakonchik);
+
+        if let (Faza::Pauza(ostalos), Some(s)) = (v.faza, v.posledniy) {
+            if !s.sobrana {
+                // Погасшая искорка превращается в облачко дыма и улетает вверх.
+                let d = 1.0 - dolya(ostalos);
+                let (x, y) = tochka(s.x, s.y);
+                h.kartinka(
+                    &Kartinka::nova("shar/oblako.png", x, y - 70.0 * d, 90.0 + 60.0 * d)
+                        .tsvet(Tsvet::rgb(200, 205, 220).s_prozrachnostyu(0.8 * (1.0 - d))),
                 );
             }
-        } else {
-            h.krug(
-                x,
-                y - 40.0 * (1.0 - d),
-                50.0 + 30.0 * (1.0 - d),
-                DYMOK.s_prozrachnostyu(0.5 * d),
-            );
         }
-    }
-    let kachanie = 6.0 * (vremya * 1.5).sin();
-    shar(h, sx, sy + opushchen + kachanie);
-    if let Faza::Iskra(i) = v.faza {
-        let (x, y) = (i.x as f32 / DOLEY as f32, i.y as f32 / DOLEY as f32);
-        let puls = 0.5 + 0.5 * (vremya * 4.0).sin();
-        match i.sostoyanie {
-            SostoyanieIskry::Plyvet { ostalos } => {
-                // Под конец жизни искорка плавно тускнеет, без мигания.
-                let yarkost = (ostalos as f32 / 120.0).clamp(0.35, 1.0);
-                iskra(h, x, y, puls, yarkost, false);
-            }
-            SostoyanieIskry::Nazhata { .. } => {
-                h.krug(x, y, 120.0, BELYY.s_prozrachnostyu(0.5));
-                iskra(h, x, y, 1.0, 1.0, false);
-            }
-            SostoyanieIskry::LetitKSharu { .. } => iskra(h, x, y, puls, 1.0, true),
+        if let Faza::Iskra(i) = v.faza {
+            let (x, y) = tochka(i.x, i.y);
+            let puls = dyhanie(vremya * 0.8);
+            let povorot = match i.sostoyanie {
+                SostoyanieIskry::Nazhata { ostalos } => {
+                    // Нажатая искорка кружится на месте, как монетка, и ждёт
+                    // дракончика. Оборотов целое число: в конце она снова лицом.
+                    let oborotov = (v.faza_vsego as f32 / 42.0).round().max(1.0);
+                    (oborotov * TAU * (1.0 - dolya(ostalos))).cos()
+                }
+                _ => 1.0,
+            };
+            self.iskra(h, x, y, povorot, puls);
         }
+        if let Some(s) = v.posledniy.filter(|s| s.sobrana) {
+            let (x, y) = tochka(s.x, s.y);
+            obshchee::bryzgi(h, x, y, 230.0, self.sobrana_nazad / 0.8);
+        }
+        obshchee::schyot(h, v.sobrano, v.tsel, 92.0, BELYY, self.sobrana_nazad, |_| {
+            ISKRA_KOD
+        });
+    }
+
+    /// Искорка с сиянием. `povorot`: ширина от -1 до 1, так она переворачивается,
+    /// как монетка.
+    fn iskra(&self, h: &mut dyn Holst, x: f32, y: f32, povorot: f32, puls: f32) {
+        let k = self.razmer;
+        h.kartinka(
+            &Kartinka::nova("obshchee/svet.png", x, y, (330.0 + 50.0 * puls) * k).vidimost(self.yarkost),
+        );
+        h.kartinka(
+            &Kartinka::nova(ISKRA_KOD, x, y, ISKRA * (1.0 + 0.08 * puls))
+                .k(k * povorot, k)
+                .ugol(self.ugol)
+                .vidimost(self.yarkost),
+        );
     }
 }
 
-fn oblako(h: &mut dyn Holst, x: f32, y: f32, razmer: f32) {
-    let b = BELYY.s_prozrachnostyu(0.85);
-    h.oval(x, y, 150.0 * razmer, 50.0 * razmer, b);
-    h.krug(x - 60.0 * razmer, y - 30.0 * razmer, 55.0 * razmer, b);
-    h.krug(x + 30.0 * razmer, y - 45.0 * razmer, 70.0 * razmer, b);
-}
-
-fn shar(h: &mut dyn Holst, x: f32, y: f32) {
-    // Корзина висит под куполом, середина шара это середина купола.
-    h.liniya(x - 70.0, y + 80.0, x - 40.0, y + 170.0, 6.0, KORZINA);
-    h.liniya(x + 70.0, y + 80.0, x + 40.0, y + 170.0, 6.0, KORZINA);
-    h.pryamougolnik(x - 50.0, y + 165.0, 100.0, 60.0, KORZINA);
-    h.oval(x, y, 120.0, 135.0, SHAR);
-    h.oval(x, y, 60.0, 135.0, SHAR_POLOSA);
-    h.oval(x, y, 18.0, 135.0, SHAR);
-    h.krug(x - 55.0, y - 60.0, 22.0, BELYY.s_prozrachnostyu(0.45));
-}
-
-fn iskra(h: &mut dyn Holst, x: f32, y: f32, puls: f32, yarkost: f32, legkaya: bool) {
-    let svet = if legkaya { 0.5 } else { 0.3 };
-    h.krug(x, y, 100.0, ZOLOTOY.s_prozrachnostyu(svet * yarkost));
-    zvezda(h, x, y, 78.0 + 10.0 * puls, ZOLOTOY.s_prozrachnostyu(yarkost));
-    zvezda(h, x, y, 36.0 + 6.0 * puls, BELYY.s_prozrachnostyu(0.9 * yarkost));
+/// Шар, в корзине дракончик: он за передним краем, но перед задним. Точка
+/// (`x`, `y`) это голова дракончика.
+pub fn shar_s_drakonchikom(h: &mut dyn Holst, x: f32, y: f32, drakonchik: &Geroy) {
+    let shar = |kod| Kartinka::nova(kod, x, y, SHAR).opora(OPORA.0, OPORA.1);
+    h.kartinka(&shar("shar/shar.png"));
+    drakonchik.narisovat(h, x + 6.0, y + STUPNI, DRAKONCHIK, false);
+    h.kartinka(&shar("shar/shar-pered.png"));
 }

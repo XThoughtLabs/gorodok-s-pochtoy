@@ -1,4 +1,4 @@
-//! Холст 1920×1080: простые фигуры в точках холста.
+//! Холст 1920×1080: картинки и герои в точках холста.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tsvet {
@@ -8,6 +8,9 @@ pub struct Tsvet {
     /// Непрозрачность от 0 до 1.
     pub a: f32,
 }
+
+/// Этим оттенком картинка рисуется как есть.
+pub const BELYY: Tsvet = Tsvet::rgb(255, 255, 255);
 
 impl Tsvet {
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
@@ -35,14 +38,120 @@ impl Tsvet {
     }
 }
 
+/// Картинка из `assets/arcades` и как её положить на холст. Высоту задаёт сама
+/// картинка, поэтому случайно сплющить её нельзя: только нарочно, через `k`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kartinka<'a> {
+    /// Путь к файлу от папки `assets/arcades`.
+    pub kod: &'a str,
+    /// Точка холста, куда ложится точка опоры картинки.
+    pub x: f32,
+    pub y: f32,
+    /// Ширина целой картинки до растяжения.
+    pub shirina: f32,
+    /// Точка опоры в долях картинки: (0.5, 0.5) это середина, (0.5, 1) это низ.
+    /// Вокруг неё картинка поворачивается и растягивается.
+    pub opora: (f32, f32),
+    /// Растяжение по ширине и по высоте. Меньше нуля: зеркально.
+    pub k: (f32, f32),
+    /// Поворот по часовой стрелке в радианах.
+    pub ugol: f32,
+    /// На этот цвет умножается цвет картинки, его `a` это непрозрачность.
+    pub tsvet: Tsvet,
+    /// Часть картинки в долях: левый край, верх, ширина, высота.
+    pub kusok: [f32; 4],
+}
+
+impl<'a> Kartinka<'a> {
+    /// Картинка как есть, серединой в точке.
+    pub fn nova(kod: &'a str, x: f32, y: f32, shirina: f32) -> Self {
+        Kartinka {
+            kod,
+            x,
+            y,
+            shirina,
+            opora: (0.5, 0.5),
+            k: (1.0, 1.0),
+            ugol: 0.0,
+            tsvet: BELYY,
+            kusok: [0.0, 0.0, 1.0, 1.0],
+        }
+    }
+
+    /// Фон на весь холст.
+    pub fn fon(kod: &'a str) -> Self {
+        Kartinka::nova(kod, 960.0, 540.0, 1920.0)
+    }
+
+    pub fn opora(self, x: f32, y: f32) -> Self {
+        Kartinka {
+            opora: (x, y),
+            ..self
+        }
+    }
+
+    pub fn k(self, x: f32, y: f32) -> Self {
+        Kartinka { k: (x, y), ..self }
+    }
+
+    pub fn ugol(self, ugol: f32) -> Self {
+        Kartinka { ugol, ..self }
+    }
+
+    pub fn vidimost(self, a: f32) -> Self {
+        Kartinka {
+            tsvet: self.tsvet.s_prozrachnostyu(a),
+            ..self
+        }
+    }
+
+    /// Цвет, на который умножается картинка; непрозрачность тоже из него.
+    pub fn tsvet(self, tsvet: Tsvet) -> Self {
+        Kartinka { tsvet, ..self }
+    }
+
+    pub fn kusok(self, kusok: [f32; 4]) -> Self {
+        Kartinka { kusok, ..self }
+    }
+
+    /// Углы картинки на холсте по часовой стрелке с левого верхнего, если её
+    /// высота относится к ширине как `vysota_k_shirine`.
+    pub fn ugly(&self, vysota_k_shirine: f32) -> [(f32, f32); 4] {
+        let (w, h) = (
+            self.shirina * self.kusok[2] * self.k.0,
+            self.shirina * vysota_k_shirine * self.kusok[3] * self.k.1,
+        );
+        let (s, c) = self.ugol.sin_cos();
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
+            let (dx, dy) = ((u - self.opora.0) * w, (v - self.opora.1) * h);
+            (self.x + dx * c - dy * s, self.y + dx * s + dy * c)
+        })
+    }
+}
+
+/// Герой игры в одном из своих движений.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kukla<'a> {
+    pub geroy: &'a str,
+    pub dvizhenie: &'a str,
+    /// Сколько секунд идёт движение.
+    pub vremya: f32,
+    /// Точка холста между ступнями героя.
+    pub x: f32,
+    pub y: f32,
+    /// Размер: при 1 герой ростом около 470 точек.
+    pub k: f32,
+    /// Смотрит в другую сторону.
+    pub zerkalno: bool,
+    pub vidimost: f32,
+}
+
 /// То, на чём рисует сцена. Порядок вызовов это порядок слоёв: позже значит выше.
 pub trait Holst {
+    /// Ровный цвет: темнота поверх сцены, пустой экран.
     fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, tsvet: Tsvet);
-    fn krug(&mut self, cx: f32, cy: f32, r: f32, tsvet: Tsvet);
-    /// Овал с полуосями `rx` и `ry`.
-    fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, tsvet: Tsvet);
-    fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, tolshchina: f32, tsvet: Tsvet);
-    fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), tsvet: Tsvet);
+    fn kartinka(&mut self, k: &Kartinka);
+    fn kukla(&mut self, k: &Kukla);
 }
 
 /// Часть холста: точка (0, 0) рисунка ложится в (`x`, `y`), размеры умножаются
@@ -60,29 +169,20 @@ impl Holst for Chast<'_> {
         self.h
             .pryamougolnik(self.x + x * k, self.y + y * k, w * k, h * k, tsvet);
     }
-    fn krug(&mut self, cx: f32, cy: f32, r: f32, tsvet: Tsvet) {
-        let k = self.k;
-        self.h.krug(self.x + cx * k, self.y + cy * k, r * k, tsvet);
+    fn kartinka(&mut self, k: &Kartinka) {
+        self.h.kartinka(&Kartinka {
+            x: self.x + k.x * self.k,
+            y: self.y + k.y * self.k,
+            shirina: k.shirina * self.k,
+            ..*k
+        });
     }
-    fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, tsvet: Tsvet) {
-        let k = self.k;
-        self.h
-            .oval(self.x + cx * k, self.y + cy * k, rx * k, ry * k, tsvet);
-    }
-    fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, tolshchina: f32, tsvet: Tsvet) {
-        let (x, y, k) = (self.x, self.y, self.k);
-        self.h.liniya(
-            x + x1 * k,
-            y + y1 * k,
-            x + x2 * k,
-            y + y2 * k,
-            tolshchina * k,
-            tsvet,
-        );
-    }
-    fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), tsvet: Tsvet) {
-        let (x, y, k) = (self.x, self.y, self.k);
-        let p = |t: (f32, f32)| (x + t.0 * k, y + t.1 * k);
-        self.h.treugolnik(p(a), p(b), p(c), tsvet);
+    fn kukla(&mut self, k: &Kukla) {
+        self.h.kukla(&Kukla {
+            x: self.x + k.x * self.k,
+            y: self.y + k.y * self.k,
+            k: k.k * self.k,
+            ..*k
+        });
     }
 }

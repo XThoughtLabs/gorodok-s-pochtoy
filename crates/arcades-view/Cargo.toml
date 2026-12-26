@@ -8,3 +8,7 @@ license.workspace = true
 [dependencies]
 arcades = { path = "../arcades" }
 contract = { path = "../contract" }
+
+[dev-dependencies]
+# Размеры и края картинок в проверках. Версия та же, что у macroquad.
+image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg"] }

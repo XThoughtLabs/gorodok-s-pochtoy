@@ -1,13 +1,15 @@
 //! Любая аркада вместе со своей сценой под одним именем: программе пробы всё
 //! равно, какая из них запущена.
 
+use arcades::karusel::ZavediKarusel;
 use arcades::orehopad::Orehopad;
 use arcades::pirozhki::Pirozhki;
+use arcades::podushki::PoPodushkam;
 use arcades::sad::PoleySad;
 use arcades::shar::PoletNaShare;
 use arcades_view::holst::Holst;
 use arcades_view::resursy::Arkada;
-use arcades_view::{orehopad, pirozhki, sad, shar};
+use arcades_view::{karusel, orehopad, pirozhki, podushki, sad, shar};
 use contract::{Action, Event, Game, Rng, Status, Target, TargetId};
 
 pub trait Zapushchennaya {
@@ -64,31 +66,24 @@ fn nachat<G: Game + 'static>(
 
 /// Начинает аркаду; вторым возвращаются события её старта.
 pub fn zapustit(arkada: &Arkada, stupen: u8, rng: &mut dyn Rng) -> (Box<dyn Zapushchennaya>, Vec<Event>) {
+    /// У каждой аркады своя сцена, а запускаются они одинаково.
+    macro_rules! so_stsenoy {
+        ($stsena:ty, $pravila:expr) => {{
+            let mut stsena = <$stsena>::default();
+            let risunok = move |h: &mut dyn Holst, v: &_, dt: f32, vremya: f32| {
+                stsena.obnovit(v, dt);
+                stsena.narisovat(h, v, vremya);
+            };
+            nachat($pravila, risunok, arkada, stupen, rng)
+        }};
+    }
     match arkada.kod {
-        "orehopad" => {
-            let mut stsena = orehopad::Stsena::default();
-            let risunok = move |h: &mut dyn Holst, v: &_, dt: f32, vremya: f32| {
-                stsena.obnovit(v, dt);
-                stsena.narisovat(h, v, vremya);
-            };
-            nachat(Orehopad::new(), risunok, arkada, stupen, rng)
-        }
-        "shar" => {
-            let risunok = |h: &mut dyn Holst, v: &_, _: f32, vremya: f32| shar::narisovat(h, v, vremya);
-            nachat(PoletNaShare::new(), risunok, arkada, stupen, rng)
-        }
-        "pirozhki" => {
-            let risunok = |h: &mut dyn Holst, v: &_, _: f32, vremya: f32| pirozhki::narisovat(h, v, vremya);
-            nachat(Pirozhki::new(), risunok, arkada, stupen, rng)
-        }
-        "sad" => {
-            let mut stsena = sad::Stsena::default();
-            let risunok = move |h: &mut dyn Holst, v: &_, dt: f32, vremya: f32| {
-                stsena.obnovit(v, dt);
-                stsena.narisovat(h, v, vremya);
-            };
-            nachat(PoleySad::new(), risunok, arkada, stupen, rng)
-        }
+        "orehopad" => so_stsenoy!(orehopad::Stsena, Orehopad::new()),
+        "shar" => so_stsenoy!(shar::Stsena, PoletNaShare::new()),
+        "pirozhki" => so_stsenoy!(pirozhki::Stsena, Pirozhki::new()),
+        "sad" => so_stsenoy!(sad::Stsena, PoleySad::new()),
+        "karusel" => so_stsenoy!(karusel::Stsena, ZavediKarusel::new()),
+        "podushki" => so_stsenoy!(podushki::Stsena, PoPodushkam::new()),
         drugoy => unreachable!("аркады «{drugoy}» нет в списке"),
     }
 }
