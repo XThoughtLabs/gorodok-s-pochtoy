@@ -8,6 +8,7 @@
 
 use crate::chisla;
 use crate::dogovor::{Action, Event, Game, Rng, Shape, Status, Target, TargetId};
+use crate::muzyka::Muzyka;
 
 pub const DOLEY: i32 = 256;
 pub const ISKRA_ID: TargetId = 0;
@@ -184,6 +185,10 @@ pub struct Vid {
     pub promahov_podryad: u32,
     pub pomoshchey: u32,
     pub stupen: u8,
+    /// Текущая или последняя искорка облегчённая.
+    pub legkaya: bool,
+    /// Какой слой музыки звучит.
+    pub muzyka: Muzyka,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,6 +254,8 @@ impl PoletNaShare {
                 promahov_podryad: 0,
                 pomoshchey: 0,
                 stupen: 1,
+                legkaya: false,
+                muzyka: Muzyka::tishina(),
             },
         }
     }
@@ -292,6 +299,7 @@ impl PoletNaShare {
                 .find(|&(x, y)| !v_zone(&c.mertvaya_zona, x, y))
                 .unwrap_or(v_pole(mesta[0]));
             self.vid.pomoshchey += 1;
+            self.vid.legkaya = true;
             self.vid.faza_vsego = c.polet_legkoy;
             self.vid.faza = Faza::Iskra(Iskra {
                 x: x * DOLEY,
@@ -339,6 +347,7 @@ impl PoletNaShare {
         };
         let (vx, vy) = (sluchaynaya(rng), sluchaynaya(rng));
         self.vid.faza_vsego = zhizn;
+        self.vid.legkaya = false;
         self.vid.faza = Faza::Iskra(Iskra {
             x: mx * DOLEY,
             y: my * DOLEY,
@@ -357,6 +366,7 @@ impl PoletNaShare {
         v.sobrano += 1;
         v.promahov_podryad = 0;
         let mut sobytiya = vec![Event::new(EV_SOBRANA, 0), Event::new(EV_SCHET, v.sobrano)];
+        sobytiya.extend(v.muzyka.uspeh(v.legkaya, v.tsel.saturating_sub(v.sobrano)));
         if v.sobrano >= v.tsel {
             v.faza = Faza::Posadka(self.chisla.posadka);
             v.faza_vsego = self.chisla.posadka;
@@ -410,6 +420,7 @@ impl Game for PoletNaShare {
         }
         self.chisla = c;
         let stupen = stupen.clamp(1, 3);
+        let (muzyka, sobytie_muzyki) = Muzyka::nachat(self.chisla.iskorok[(stupen - 1) as usize]);
         self.vid = Vid {
             faza: Faza::Vzlet(self.chisla.vzlet),
             faza_vsego: self.chisla.vzlet,
@@ -421,8 +432,11 @@ impl Game for PoletNaShare {
             promahov_podryad: 0,
             pomoshchey: 0,
             stupen,
+            legkaya: false,
+            muzyka,
         };
         sobytiya.push(Event::new(EV_START, 0));
+        sobytiya.push(sobytie_muzyki);
         sobytiya
     }
 
@@ -496,7 +510,9 @@ impl Game for PoletNaShare {
                         });
                         self.vid.faza = Faza::Pauza(self.chisla.pauza);
                         self.vid.faza_vsego = self.chisla.pauza;
-                        vec![Event::new(EV_GASNET, 0)]
+                        let mut sobytiya = vec![Event::new(EV_GASNET, 0)];
+                        sobytiya.extend(self.vid.muzyka.promah());
+                        sobytiya
                     }
                 }
                 SostoyanieIskry::Nazhata { ostalos } => {

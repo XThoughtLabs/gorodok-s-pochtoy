@@ -3,6 +3,7 @@
 mod obshchee;
 
 use arcades::dogovor::*;
+use arcades::muzyka::*;
 use arcades::orehopad::*;
 use arcades::progon::{nomer_shaga, proigrat, vesti_po_kadram, ProstoyRng, Zapis};
 use obshchee::*;
@@ -11,7 +12,7 @@ fn nachataya(stupen: u8, zerno: u32) -> (Orehopad, ProstoyRng) {
     let mut g = Orehopad::new();
     let mut rng = ProstoyRng::new(zerno);
     let s = g.start(stupen, "", &mut rng);
-    assert_eq!(s, vec![Event::new(EV_START, 0)]);
+    assert_eq!(s, vec![Event::new(EV_START, 0), Event::new(EV_MUZYKA, 0)]);
     (g, rng)
 }
 
@@ -376,7 +377,14 @@ fn chisla_iz_teksta() {
     // Плохая строка: событие об ошибке, а верные строки всё равно приняты.
     let mut g = Orehopad::new();
     let s = g.start(1, "tsel = 2\nerunda\npauza = 30", &mut ProstoyRng::new(1));
-    assert_eq!(s, vec![Event::new(EV_CHISLA_OSHIBKA, 2), Event::new(EV_START, 0)]);
+    assert_eq!(
+        s,
+        vec![
+            Event::new(EV_CHISLA_OSHIBKA, 2),
+            Event::new(EV_START, 0),
+            Event::new(EV_MUZYKA, 0)
+        ]
+    );
     assert_eq!((g.chisla().tsel, g.chisla().pauza), (2, 30));
     // Метка в начале файла (её ставит «Блокнот») и пояснение в конце строки.
     let c = Chisla::iz_teksta("\u{feff}tsel = 4 # сколько орехов\r\npauza = 20\r\n").unwrap();
@@ -486,4 +494,63 @@ fn vid_hranit_posledniy_ishod_i_dlinu_pauzy() {
             assert_eq!(i.poyman, w[1].view().poymano > w[0].view().poymano);
         }
     }
+}
+
+/// Музыка по этапам: уровень в событиях всегда равен уровню в виде, слой
+/// «получается» включается после двух успехов подряд без помощи и гаснет после
+/// промаха, слой «почти готово» включается, когда остался один предмет.
+#[test]
+fn muzyka_po_etapam() {
+    for zerno in 1..=150u32 {
+        let stupen = (zerno % 3 + 1) as u8;
+        let g = nachataya(stupen, zerno).0;
+        let predel = g.predel_shagov();
+        let zapisi = sluchaynye_zapisi(zerno.wrapping_mul(19), predel, 25, 3);
+        let (sost, sobytiya, _) = sledy(&g, zerno, &zapisi, &[1], predel);
+        let (mut uroven, mut podryad, mut ostalos) = (0u32, 0u32, g.view().tsel);
+        let mut legkiy = false;
+        for (i, s) in sost.iter().enumerate() {
+            let mut smena = None;
+            for (_, e) in sobytiya.iter().filter(|(sh, _)| *sh == i as u32) {
+                match e.code {
+                    c if c == EV_OREH_LEGKIY => legkiy = true,
+                    c if c == EV_OREH => legkiy = false,
+                    c if c == EV_POYMAN => {
+                        podryad = if legkiy { 0 } else { podryad + 1 };
+                        ostalos -= 1;
+                        if ostalos == 1 {
+                            uroven = POCHTI;
+                        } else if ostalos > 1 && podryad >= 2 {
+                            uroven = POLUCHAETSYA;
+                        }
+                    }
+                    c if c == EV_MIMO => {
+                        podryad = 0;
+                        if uroven == POLUCHAETSYA {
+                            uroven = OSNOVA;
+                        }
+                    }
+                    c if c == EV_MUZYKA => smena = Some(e.n),
+                    _ => {}
+                }
+            }
+            assert_eq!(s.view().muzyka.uroven, uroven, "зерно {zerno}, шаг {i}");
+            if let Some(n) = smena {
+                assert_eq!(n, uroven, "зерно {zerno}, шаг {i}: событие расходится с уровнем");
+            }
+        }
+        assert_eq!(
+            uroven, POCHTI,
+            "зерно {zerno}: к концу звучит слой «почти готово»"
+        );
+    }
+    // Событие приходит только при смене уровня.
+    let g = nachataya(2, 3).0;
+    let (_, sobytiya, _) = sledy(&g, 3, &[], &[1], g.predel_shagov());
+    let urovni: Vec<u32> = sobytiya
+        .iter()
+        .filter(|(_, e)| e.code == EV_MUZYKA)
+        .map(|(_, e)| e.n)
+        .collect();
+    assert!(urovni.windows(2).all(|w| w[0] != w[1]));
 }

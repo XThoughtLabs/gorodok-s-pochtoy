@@ -10,6 +10,7 @@
 
 use crate::chisla;
 use crate::dogovor::{Action, Event, Game, Rng, Shape, Status, Target, TargetId};
+use crate::muzyka::Muzyka;
 
 pub const KOLONOK: u8 = 3;
 /// Цели колонок: три прямоугольника с зазором 40 px внутри безопасной области.
@@ -135,6 +136,8 @@ pub struct Vid {
     pub pomoshchey: u32,
     pub orehov_bylo: u32,
     pub stupen: u8,
+    /// Какой слой музыки звучит.
+    pub muzyka: Muzyka,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +167,7 @@ impl Orehopad {
                 pomoshchey: 0,
                 orehov_bylo: 0,
                 stupen: 1,
+                muzyka: Muzyka::tishina(),
             },
         }
     }
@@ -234,6 +238,7 @@ impl Game for Orehopad {
             sobytiya.push(Event::new(EV_CHISLA_OSHIBKA, o.stroka as u32));
         }
         self.chisla = c;
+        let (muzyka, sobytie_muzyki) = Muzyka::nachat(self.chisla.tsel);
         self.vid = Vid {
             faza: Faza::Pauza(self.chisla.pauza),
             pauza_vsego: self.chisla.pauza,
@@ -245,8 +250,10 @@ impl Game for Orehopad {
             pomoshchey: 0,
             orehov_bylo: 0,
             stupen: stupen.clamp(1, 3),
+            muzyka,
         };
         sobytiya.push(Event::new(EV_START, 0));
+        sobytiya.push(sobytie_muzyki);
         sobytiya
     }
 
@@ -299,6 +306,7 @@ impl Game for Orehopad {
                         Event::new(EV_POYMAN, u32::from(oreh.kolonka)),
                         Event::new(EV_SCHET, v.poymano),
                     ];
+                    sobytiya.extend(v.muzyka.uspeh(oreh.legkiy, v.tsel.saturating_sub(v.poymano)));
                     if v.poymano >= v.tsel {
                         v.faza = Faza::Konets;
                         sobytiya.push(Event::new(EV_KONETS, 0));
@@ -309,7 +317,9 @@ impl Game for Orehopad {
                 } else {
                     v.promahov_podryad += 1;
                     v.faza = Faza::Pauza(self.chisla.pauza);
-                    vec![Event::new(EV_MIMO, u32::from(oreh.kolonka))]
+                    let mut sobytiya = vec![Event::new(EV_MIMO, u32::from(oreh.kolonka))];
+                    sobytiya.extend(v.muzyka.promah());
+                    sobytiya
                 }
             }
         }

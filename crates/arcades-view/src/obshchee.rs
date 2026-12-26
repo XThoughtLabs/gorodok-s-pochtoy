@@ -1,0 +1,99 @@
+//! Общие части сцен: подсказка, счёт, похвала, кнопка «назад».
+
+use crate::holst::{Holst, Tsvet};
+use arcades::dogovor::Shape;
+
+pub const BELYY: Tsvet = Tsvet::rgb(255, 255, 255);
+pub const ZOLOTOY: Tsvet = Tsvet::rgb(255, 205, 60);
+pub const TYOMNYY: Tsvet = Tsvet::rgb(70, 50, 40);
+
+/// Кнопка «назад» пробного запуска: круг в левом верхнем углу безопасной области.
+pub const NAZAD_X: f32 = 340.0;
+pub const NAZAD_Y: f32 = 80.0;
+pub const NAZAD_R: f32 = 80.0;
+
+/// Плавное «дыхание» от 0 до 1, один раз в секунду с небольшим.
+pub fn dyhanie(vremya: f32) -> f32 {
+    0.5 + 0.5 * (vremya * 5.0).sin()
+}
+
+/// Подсказка: мягко светящаяся рамка вокруг цели и стрелка над ней.
+pub fn podskazka(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
+    let d = dyhanie(vremya);
+    let svet = BELYY.s_prozrachnostyu(0.25 + 0.2 * d);
+    match *tsel {
+        Shape::Rect { x, y, w, h: vys } => {
+            let (x, y, w, vys) = (x as f32, y as f32, w as f32, vys as f32);
+            h.pryamougolnik(x, y, w, vys, svet.s_prozrachnostyu(0.10 + 0.10 * d));
+            let t = 12.0;
+            h.pryamougolnik(x, y, w, t, svet);
+            h.pryamougolnik(x, y + vys - t, w, t, svet);
+            h.pryamougolnik(x, y, t, vys, svet);
+            h.pryamougolnik(x + w - t, y, t, vys, svet);
+            strelka_vniz(h, x + w / 2.0, y + 60.0 + 30.0 * d);
+        }
+        Shape::Circle { cx, cy, r } => {
+            let (cx, cy, r) = (cx as f32, cy as f32, r as f32);
+            h.krug(cx, cy, r + 30.0 + 25.0 * d, svet);
+            strelka_vniz(h, cx, (cy - r - 150.0 + 30.0 * d).max(40.0));
+        }
+    }
+}
+
+fn strelka_vniz(h: &mut dyn Holst, x: f32, y: f32) {
+    h.pryamougolnik(x - 22.0, y - 40.0, 44.0, 60.0, BELYY);
+    h.treugolnik((x - 60.0, y + 20.0), (x + 60.0, y + 20.0), (x, y + 90.0), BELYY);
+}
+
+/// Где стоит значок счёта номер `i` из `vsego`: в ряд по верху, по середине.
+pub fn mesto_schyota(i: u32, vsego: u32) -> (f32, f32) {
+    let shag = (1000.0 / vsego.max(1) as f32).min(130.0);
+    let nachalo = 960.0 - shag * (vsego.saturating_sub(1)) as f32 / 2.0;
+    (nachalo + shag * i as f32, 120.0)
+}
+
+/// Кнопка «назад».
+pub fn knopka_nazad(h: &mut dyn Holst) {
+    h.krug(NAZAD_X, NAZAD_Y, NAZAD_R, BELYY.s_prozrachnostyu(0.85));
+    h.treugolnik(
+        (NAZAD_X - 45.0, NAZAD_Y),
+        (NAZAD_X + 5.0, NAZAD_Y - 45.0),
+        (NAZAD_X + 5.0, NAZAD_Y + 45.0),
+        TYOMNYY,
+    );
+    h.pryamougolnik(NAZAD_X, NAZAD_Y - 16.0, 45.0, 32.0, TYOMNYY);
+}
+
+/// Пятиконечная звезда из треугольников.
+pub fn zvezda(h: &mut dyn Holst, cx: f32, cy: f32, r: f32, tsvet: Tsvet) {
+    let tochka = |i: u32, rad: f32| {
+        let ugol = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        (cx + rad * ugol.cos(), cy + rad * ugol.sin())
+    };
+    for i in 0..5 {
+        let luch = tochka(i * 2, r);
+        let sleva = tochka((i * 2 + 9) % 10, r * 0.45);
+        let sprava = tochka(i * 2 + 1, r * 0.45);
+        h.treugolnik(luch, sleva, sprava, tsvet);
+        h.treugolnik((cx, cy), sleva, sprava, tsvet);
+    }
+}
+
+/// Похвала в конце: звёзды поднимаются и покачиваются. `proshlo`: секунд с конца игры.
+pub fn pohvala(h: &mut dyn Holst, proshlo: f32) {
+    let poyavlenie = (proshlo / 0.6).clamp(0.0, 1.0);
+    h.pryamougolnik(
+        0.0,
+        0.0,
+        1920.0,
+        1080.0,
+        BELYY.s_prozrachnostyu(0.25 * poyavlenie),
+    );
+    for i in 0..3u32 {
+        let x = 660.0 + 300.0 * i as f32;
+        let kachanie = 20.0 * (proshlo * 2.0 + i as f32).sin();
+        let y = 540.0 + 200.0 * (1.0 - poyavlenie) + kachanie;
+        let r = if i == 1 { 170.0 } else { 130.0 };
+        zvezda(h, x, y, r * poyavlenie.max(0.05), ZOLOTOY);
+    }
+}

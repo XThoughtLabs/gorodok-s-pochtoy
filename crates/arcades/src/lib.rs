@@ -7,6 +7,7 @@
 
 pub mod chisla;
 pub mod dogovor;
+pub mod muzyka;
 pub mod orehopad;
 pub mod progon;
 pub mod shar;

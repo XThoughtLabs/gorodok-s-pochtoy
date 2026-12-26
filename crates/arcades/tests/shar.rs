@@ -3,6 +3,7 @@
 mod obshchee;
 
 use arcades::dogovor::*;
+use arcades::muzyka::*;
 use arcades::progon::{proigrat, ProstoyRng, Zapis};
 
 const ZONY: [[i32; 4]; 5] = [
@@ -30,7 +31,10 @@ fn nachataya(stupen: u8, zerno: u32, chisla: &str) -> (PoletNaShare, ProstoyRng)
     let mut g = PoletNaShare::new();
     let mut rng = ProstoyRng::new(zerno);
     let s = g.start(stupen, chisla, &mut rng);
-    assert_eq!(s, vec![Event::new(EV_START, 0)]);
+    // Без ошибок в числах: старт и уровень музыки (сразу «почти готово», если искорка одна).
+    assert_eq!(s.len(), 2);
+    assert_eq!(s[0], Event::new(EV_START, 0));
+    assert_eq!(s[1].code, EV_MUZYKA);
     (g, rng)
 }
 
@@ -374,7 +378,14 @@ fn chisla_iz_teksta() {
     assert!(c.polet <= 90, "шар долетает не дольше полутора секунд");
     let mut g = PoletNaShare::new();
     let s = g.start(1, "erunda\niskorok_1 = 2", &mut ProstoyRng::new(1));
-    assert_eq!(s, vec![Event::new(EV_CHISLA_OSHIBKA, 1), Event::new(EV_START, 0)]);
+    assert_eq!(
+        s,
+        vec![
+            Event::new(EV_CHISLA_OSHIBKA, 1),
+            Event::new(EV_START, 0),
+            Event::new(EV_MUZYKA, 0)
+        ]
+    );
     assert_eq!(g.chisla().iskorok[0], 2, "верная строка принята и после плохой");
     // Метка в начале файла и пояснения в конце строк.
     let c = Chisla::iz_teksta("\u{feff}iskorok_1 = 2 # мало\r\n").unwrap();
@@ -512,4 +523,63 @@ fn vid_hranit_dlinu_otrezka_i_sled_posledney_iskry() {
         assert!(ostalos <= v.faza_vsego, "осталось {ostalos} из {}", v.faza_vsego);
     }
     assert!(konets.view().posledniy.is_some());
+}
+
+/// Музыка по этапам: уровень в событиях всегда равен уровню в виде, слой
+/// «получается» включается после двух успехов подряд без помощи и гаснет после
+/// промаха, слой «почти готово» включается, когда остался один предмет.
+#[test]
+fn muzyka_po_etapam() {
+    for zerno in 1..=150u32 {
+        let stupen = (zerno % 3 + 1) as u8;
+        let g = nachataya(stupen, zerno, "").0;
+        let predel = g.predel_shagov();
+        let zapisi = sluchaynye_zapisi(zerno.wrapping_mul(19), predel, 300, 0);
+        let (sost, sobytiya, _) = sledy(&g, zerno, &zapisi, &[1], predel);
+        let (mut uroven, mut podryad, mut ostalos) = (0u32, 0u32, g.view().tsel);
+        let mut legkiy = false;
+        for (i, s) in sost.iter().enumerate() {
+            let mut smena = None;
+            for (_, e) in sobytiya.iter().filter(|(sh, _)| *sh == i as u32) {
+                match e.code {
+                    c if c == EV_ISKRA_LEGKAYA => legkiy = true,
+                    c if c == EV_ISKRA => legkiy = false,
+                    c if c == EV_SOBRANA => {
+                        podryad = if legkiy { 0 } else { podryad + 1 };
+                        ostalos -= 1;
+                        if ostalos == 1 {
+                            uroven = POCHTI;
+                        } else if ostalos > 1 && podryad >= 2 {
+                            uroven = POLUCHAETSYA;
+                        }
+                    }
+                    c if c == EV_GASNET => {
+                        podryad = 0;
+                        if uroven == POLUCHAETSYA {
+                            uroven = OSNOVA;
+                        }
+                    }
+                    c if c == EV_MUZYKA => smena = Some(e.n),
+                    _ => {}
+                }
+            }
+            assert_eq!(s.view().muzyka.uroven, uroven, "зерно {zerno}, шаг {i}");
+            if let Some(n) = smena {
+                assert_eq!(n, uroven, "зерно {zerno}, шаг {i}: событие расходится с уровнем");
+            }
+        }
+        assert_eq!(
+            uroven, POCHTI,
+            "зерно {zerno}: к концу звучит слой «почти готово»"
+        );
+    }
+    // Событие приходит только при смене уровня.
+    let g = nachataya(2, 3, "").0;
+    let (_, sobytiya, _) = sledy(&g, 3, &[], &[1], g.predel_shagov());
+    let urovni: Vec<u32> = sobytiya
+        .iter()
+        .filter(|(_, e)| e.code == EV_MUZYKA)
+        .map(|(_, e)| e.n)
+        .collect();
+    assert!(urovni.windows(2).all(|w| w[0] != w[1]));
 }

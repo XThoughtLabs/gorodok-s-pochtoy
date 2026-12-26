@@ -1,0 +1,12 @@
+[package]
+name = "arcades-demo"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Пробный запуск мини-аркад «Городка с почтой» без городка"
+publish = false
+
+[dependencies]
+arcades = { path = "../arcades" }
+arcades-view = { path = "../arcades-view" }
+macroquad = { version = "=0.4.16", features = ["audio"] }
