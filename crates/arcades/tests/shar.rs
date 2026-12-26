@@ -2,9 +2,10 @@
 
 mod obshchee;
 
-use arcades::dogovor::*;
 use arcades::muzyka::*;
-use arcades::progon::{proigrat, ProstoyRng, Zapis};
+use arcades::progon::{proigrat, Zapis};
+use contract::rng::Xorshift32;
+use contract::*;
 
 const ZONY: [[i32; 4]; 5] = [
     [1200, 0, 720, 500],
@@ -27,13 +28,13 @@ fn zadevaet(z: &[i32; 4], cx: i32, cy: i32, r: i32) -> bool {
 use arcades::shar::*;
 use obshchee::*;
 
-fn nachataya(stupen: u8, zerno: u32, chisla: &str) -> (PoletNaShare, ProstoyRng) {
+fn nachataya(stupen: u8, zerno: u32, chisla: &str) -> (PoletNaShare, Xorshift32) {
     let mut g = PoletNaShare::new();
-    let mut rng = ProstoyRng::new(zerno);
+    let mut rng = Xorshift32::new(zerno);
     let s = g.start(stupen, chisla, &mut rng);
     // Без ошибок в числах: старт и уровень музыки (сразу «почти готово», если искорка одна).
     assert_eq!(s.len(), 2);
-    assert_eq!(s[0], Event::new(EV_START, 0));
+    assert_eq!(s[0], Event::new(EV_START));
     assert_eq!(s[1].code, EV_MUZYKA);
     (g, rng)
 }
@@ -46,7 +47,7 @@ fn iskra(g: &PoletNaShare) -> Option<Iskra> {
 }
 
 /// Никто не касается экрана, пока не появится облегчённая искорка.
-fn do_legkoy_iskry(stupen: u8, zerno: u32) -> (PoletNaShare, ProstoyRng) {
+fn do_legkoy_iskry(stupen: u8, zerno: u32) -> (PoletNaShare, Xorshift32) {
     let (mut g, mut rng) = nachataya(stupen, zerno, "");
     for _ in 0..g.predel_shagov() {
         if let Some(Iskra {
@@ -69,7 +70,7 @@ fn bez_edinogo_kasaniya_igra_konchaetsya() {
             let predel = g.predel_shagov();
             let (_, sobytiya, konets) = sledy(&g, zerno, &[], &[1], predel);
             assert!(
-                matches!(konets.status(), Status::Done { .. }),
+                matches!(konets.status(), Status::Finished { .. }),
                 "ступень {stupen}, зерно {zerno}"
             );
             assert_eq!(konets.view().sobrano, u32::from(stupen) + 2, "3, 4 и 5 искорок");
@@ -92,15 +93,15 @@ fn pri_lyubyh_kasaniyah_igra_konchaetsya_v_predel() {
         let zapisi = sluchaynye_zapisi(zerno ^ 0x5151, predel, 1 + zerno % 300, 1);
         let (_, sobytiya, konets) = sledy(&g, zerno, &zapisi, &[1], predel);
         assert!(
-            matches!(konets.status(), Status::Done { .. }),
+            matches!(konets.status(), Status::Finished { .. }),
             "зерно {zerno}: игра не кончилась"
         );
-        let schet: Vec<u32> = sobytiya
+        let schet: Vec<i32> = sobytiya
             .iter()
             .filter(|(_, e)| e.code == EV_SCHET)
-            .map(|(_, e)| e.n)
+            .map(|(_, e)| e.value)
             .collect();
-        let nuzhno: Vec<u32> = (1..=u32::from(stupen) + 2).collect();
+        let nuzhno: Vec<i32> = (1..=i32::from(stupen) + 2).collect();
         assert_eq!(schet, nuzhno);
     }
 }
@@ -136,7 +137,7 @@ fn sdvig_na_shag_ne_menyaet_prohozhdenie() {
             .collect();
         for ryad in [&zapisi, &ranshe] {
             let (_, _, konets) = sledy(&g, zerno, ryad, &[1], predel);
-            assert!(matches!(konets.status(), Status::Done { .. }));
+            assert!(matches!(konets.status(), Status::Finished { .. }));
         }
     }
 }
@@ -157,11 +158,11 @@ fn nazhataya_iskra_sobiraetsya_vsegda_dazhe_na_poslednem_shage_zhizni() {
             }
             assert_eq!(g.targets().len(), 1, "шаг {kogda}: искорка ещё на экране");
             assert_eq!(
-                g.act(Action::Select(ISKRA_ID), &mut rng),
-                vec![Event::new(EV_LETIT, 0)]
+                g.act(Action::Target(ISKRA_ID), &mut rng),
+                vec![Event::new(EV_LETIT)]
             );
             assert!(g.targets().is_empty(), "нажатую искорку нельзя нажать второй раз");
-            assert!(g.act(Action::Select(ISKRA_ID), &mut rng).is_empty());
+            assert!(g.act(Action::Target(ISKRA_ID), &mut rng).is_empty());
             let mesto = iskra(&g).unwrap();
             let mut sobytiya = Vec::new();
             for _ in 0..g.chisla().polet {
@@ -171,10 +172,7 @@ fn nazhataya_iskra_sobiraetsya_vsegda_dazhe_na_poslednem_shage_zhizni() {
                 }
                 sobytiya.extend(g.step(&mut rng));
             }
-            assert_eq!(
-                sobytiya[..2],
-                [Event::new(EV_SOBRANA, 0), Event::new(EV_SCHET, 1)]
-            );
+            assert_eq!(sobytiya[..2], [Event::new(EV_SOBRANA), Event::with(EV_SCHET, 1)]);
             assert_eq!(
                 (g.view().shar_x, g.view().shar_y),
                 (mesto.x, mesto.y),
@@ -187,8 +185,8 @@ fn nazhataya_iskra_sobiraetsya_vsegda_dazhe_na_poslednem_shage_zhizni() {
         for _ in 0..zhizn {
             sobytiya.extend(g.step(&mut rng));
         }
-        assert_eq!(sobytiya, vec![Event::new(EV_GASNET, 0)]);
-        assert!(g.act(Action::Select(ISKRA_ID), &mut rng).is_empty());
+        assert_eq!(sobytiya, vec![Event::new(EV_GASNET)]);
+        assert!(g.act(Action::Target(ISKRA_ID), &mut rng).is_empty());
         assert_eq!(g.view().promahov_podryad, 1);
     }
 }
@@ -217,10 +215,7 @@ fn legkaya_iskra_sobiraetsya_pri_lyubom_kasanii() {
         for _ in 0..polet {
             sobytiya.extend(g.step(&mut rng));
         }
-        assert_eq!(
-            sobytiya[..2],
-            [Event::new(EV_SOBRANA, 0), Event::new(EV_SCHET, 1)]
-        );
+        assert_eq!(sobytiya[..2], [Event::new(EV_SOBRANA), Event::with(EV_SCHET, 1)]);
         assert_eq!(g.view().promahov_podryad, 0);
         // Касание на любом шаге её полёта: шар летит навстречу, она собрана.
         for kogda in 0..polet {
@@ -228,14 +223,14 @@ fn legkaya_iskra_sobiraetsya_pri_lyubom_kasanii() {
             let mut sobytiya = Vec::new();
             for s in 0..dolgo {
                 if s == kogda {
-                    assert_eq!(g.act(Action::Select(ISKRA_ID), &mut rng).len(), 1, "шаг {kogda}");
+                    assert_eq!(g.act(Action::Target(ISKRA_ID), &mut rng).len(), 1, "шаг {kogda}");
                 }
                 sobytiya.extend(g.step(&mut rng));
                 if !sobytiya.is_empty() {
                     break;
                 }
             }
-            assert_eq!(sobytiya[0], Event::new(EV_SOBRANA, 0), "шаг {kogda}");
+            assert_eq!(sobytiya[0], Event::new(EV_SOBRANA), "шаг {kogda}");
             assert!(!sobytiya.iter().any(|e| e.code == EV_GASNET));
         }
     }
@@ -285,7 +280,7 @@ fn mertvaya_zona_bez_iskorok() {
     for zerno in 1..=200u32 {
         let (g, _) = nachataya(3, zerno, chisla);
         let (sost, _, konets) = sledy(&g, zerno, &[], &[1], g.predel_shagov());
-        assert!(matches!(konets.status(), Status::Done { .. }));
+        assert!(matches!(konets.status(), Status::Finished { .. }));
         for s in &sost {
             for t in s.targets() {
                 let Shape::Circle { cx, cy, r } = t.shape else {
@@ -332,11 +327,11 @@ fn vzlet_i_posadka_bez_tseley_i_v_svoyo_vremya() {
         assert!(g.step(&mut rng).is_empty());
         assert!(g.targets().is_empty());
         assert!(
-            g.act(Action::Select(ISKRA_ID), &mut rng).is_empty(),
+            g.act(Action::Target(ISKRA_ID), &mut rng).is_empty(),
             "во взлёте нажимать нечего"
         );
     }
-    assert_eq!(g.step(&mut rng), vec![Event::new(EV_VZLETEL, 0)]);
+    assert_eq!(g.step(&mut rng), vec![Event::new(EV_VZLETEL)]);
     let predel = g.predel_shagov();
     let (sobytiya, _) = proigrat(&mut g, &mut rng, &[], &[1], predel, |_, _| {});
     let saditsya = sobytiya.iter().find(|(_, e)| e.code == EV_SADITSYA).unwrap().0;
@@ -347,20 +342,20 @@ fn vzlet_i_posadka_bez_tseley_i_v_svoyo_vremya() {
 #[test]
 fn deystviya_vne_igry_nichego_ne_menyayut() {
     let mut g = PoletNaShare::new();
-    let mut rng = ProstoyRng::new(1);
-    assert!(g.act(Action::Select(ISKRA_ID), &mut rng).is_empty());
+    let mut rng = Xorshift32::new(1);
+    assert!(g.act(Action::Target(ISKRA_ID), &mut rng).is_empty());
     assert!(g.step(&mut rng).is_empty());
     let (mut g, mut rng) = nachataya(1, 1, "");
     while iskra(&g).is_none() {
         g.step(&mut rng);
     }
     let do_ = g.clone();
-    assert!(g.act(Action::Select(7), &mut rng).is_empty(), "чужая цель");
+    assert!(g.act(kasanie(7), &mut rng).is_empty(), "чужая цель");
     assert_eq!(g, do_);
     let predel = g.predel_shagov();
     proigrat(&mut g, &mut rng, &[], &[1], predel, |_, _| {});
     let konets = g.clone();
-    assert!(g.act(Action::Select(ISKRA_ID), &mut rng).is_empty());
+    assert!(g.act(Action::Target(ISKRA_ID), &mut rng).is_empty());
     assert!(g.step(&mut rng).is_empty());
     assert_eq!(g, konets);
 }
@@ -377,13 +372,13 @@ fn chisla_iz_teksta() {
     assert_eq!(c.skorost, [128, 192, 256], "30, 45 и 60 px в секунду");
     assert!(c.polet <= 90, "шар долетает не дольше полутора секунд");
     let mut g = PoletNaShare::new();
-    let s = g.start(1, "erunda\niskorok_1 = 2", &mut ProstoyRng::new(1));
+    let s = g.start(1, "erunda\niskorok_1 = 2", &mut Xorshift32::new(1));
     assert_eq!(
         s,
         vec![
-            Event::new(EV_CHISLA_OSHIBKA, 1),
-            Event::new(EV_START, 0),
-            Event::new(EV_MUZYKA, 0)
+            Event::with(EV_CHISLA_OSHIBKA, 1),
+            Event::new(EV_START),
+            Event::new(EV_MUZYKA)
         ]
     );
     assert_eq!(g.chisla().iskorok[0], 2, "верная строка принята и после плохой");
@@ -409,7 +404,7 @@ fn chisla_iz_teksta() {
     // Неподвижные искорки тоже работают.
     let (g, _) = nachataya(3, 9, "skorost_3 = 0");
     let (_, _, konets) = sledy(&g, 9, &[], &[1], g.predel_shagov());
-    assert!(matches!(konets.status(), Status::Done { .. }));
+    assert!(matches!(konets.status(), Status::Finished { .. }));
 }
 
 #[test]
@@ -437,7 +432,7 @@ fn mertvye_zony_s_kasaniyami() {
             ] {
                 let (sost, sobytiya, konets) = sledy(&g, zerno, &zapisi, &[1], predel);
                 assert!(
-                    matches!(konets.status(), Status::Done { .. }),
+                    matches!(konets.status(), Status::Finished { .. }),
                     "зона {zona:?}, зерно {zerno}"
                 );
                 for (i, s) in sost.iter().enumerate() {
@@ -489,7 +484,7 @@ fn predel_veren_pri_kraynih_chislah() {
                                 ..
                             }) = iskra(&g)
                             {
-                                g.act(Action::Select(ISKRA_ID), &mut rng);
+                                g.act(Action::Target(ISKRA_ID), &mut rng);
                             }
                         }
                         g.step(&mut rng);
@@ -536,7 +531,7 @@ fn muzyka_po_etapam() {
         let predel = g.predel_shagov();
         let zapisi = sluchaynye_zapisi(zerno.wrapping_mul(19), predel, 300, 0);
         let (sost, sobytiya, _) = sledy(&g, zerno, &zapisi, &[1], predel);
-        let (mut uroven, mut podryad, mut ostalos) = (0u32, 0u32, g.view().tsel);
+        let (mut uroven, mut podryad, mut ostalos) = (OSNOVA, 0u32, g.view().tsel);
         let mut legkiy = false;
         for (i, s) in sost.iter().enumerate() {
             let do_shaga = uroven;
@@ -560,7 +555,7 @@ fn muzyka_po_etapam() {
                             uroven = OSNOVA;
                         }
                     }
-                    c if c == EV_MUZYKA => smena = Some(e.n),
+                    c if c == EV_MUZYKA => smena = Some(e.value),
                     _ => {}
                 }
             }
@@ -581,8 +576,12 @@ fn muzyka_po_etapam() {
 fn muzyka_v_nachale() {
     for (tsel, uroven) in [(1u32, POCHTI), (2, OSNOVA), (4, OSNOVA)] {
         let mut g = PoletNaShare::new();
-        let s = g.start(1, &format!("iskorok_1 = {tsel}"), &mut ProstoyRng::new(1));
-        let muzyka: Vec<u32> = s.iter().filter(|e| e.code == EV_MUZYKA).map(|e| e.n).collect();
+        let s = g.start(1, &format!("iskorok_1 = {tsel}"), &mut Xorshift32::new(1));
+        let muzyka: Vec<i32> = s
+            .iter()
+            .filter(|e| e.code == EV_MUZYKA)
+            .map(|e| e.value)
+            .collect();
         assert_eq!(muzyka, vec![uroven], "искорок {tsel}");
         assert_eq!(g.view().muzyka.uroven, uroven);
     }

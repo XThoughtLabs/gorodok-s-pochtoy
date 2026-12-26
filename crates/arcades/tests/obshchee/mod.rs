@@ -1,60 +1,38 @@
 //! Общие проверки для всех аркад.
 #![allow(dead_code)]
 
-use arcades::dogovor::*;
-use arcades::progon::{nomer_shaga, proigrat, vesti_po_kadram, ProstoyRng, Zapis};
+use arcades::progon::{nomer_shaga, proigrat, vesti_po_kadram, Zapis};
+use contract::rng::Xorshift32;
+use contract::*;
 
-/// Правило Д2 для набора одновременно активных целей: каждая цель внутри
-/// безопасной области, не меньше 160 px, зазор между целями не меньше 40 px.
+/// Правило Д2 для набора одновременно активных целей (проверяет общий код
+/// договора) и то, что цели аркад срабатывают при касании.
 pub fn proverit_tseli(tseli: &[Target], gde: &str) {
-    let ramka = |t: &Target| match t.shape {
-        Shape::Rect { x, y, w, h } => (x, y, x + w, y + h),
-        Shape::Circle { cx, cy, r } => (cx - r, cy - r, cx + r, cy + r),
-    };
-    for t in tseli {
-        let (x0, y0, x1, y1) = ramka(t);
-        assert!(
-            x1 - x0 >= MIN_TARGET && y1 - y0 >= MIN_TARGET,
-            "{gde}: цель {} меньше 160 px",
-            t.id
-        );
-        assert!(
-            x0 >= SAFE_X && y0 >= SAFE_Y && x1 <= SAFE_X + SAFE_W && y1 <= SAFE_Y + SAFE_H,
-            "{gde}: цель {} выходит из безопасной области: {:?}",
-            t.id,
-            t.shape
-        );
-        assert!(t.on_touch, "{gde}: цель {} должна срабатывать при касании", t.id);
-    }
+    assert_eq!(check_targets(tseli), Ok(()), "{gde}");
     for (i, a) in tseli.iter().enumerate() {
+        assert_eq!(a.trigger, Trigger::OnTouch, "{gde}: {:?}", a.id);
         for b in &tseli[i + 1..] {
             assert_ne!(a.id, b.id, "{gde}: два одинаковых номера цели");
-            let (ax0, ay0, ax1, ay1) = ramka(a);
-            let (bx0, by0, bx1, by1) = ramka(b);
-            // Зазор по рамкам: для кругов это оценка снизу, то есть строже правила.
-            let dx = (bx0 - ax1).max(ax0 - bx1);
-            let dy = (by0 - ay1).max(ay0 - by1);
-            assert!(
-                dx.max(dy) >= MIN_GAP,
-                "{gde}: зазор между целями {} и {} меньше 40 px",
-                a.id,
-                b.id
-            );
         }
     }
 }
 
+/// Касание цели с этим номером.
+pub fn kasanie(id: u32) -> Action {
+    Action::Target(TargetId(id))
+}
+
 /// Случайный ряд действий: в среднем одно действие в `redkost` шагов,
 /// номера целей от 0 до `tseley` (включая один несуществующий).
-pub fn sluchaynye_zapisi(zerno: u32, shagov: u32, redkost: u32, tseley: u16) -> Vec<Zapis> {
-    let mut rng = ProstoyRng::new(zerno);
+pub fn sluchaynye_zapisi(zerno: u32, shagov: u32, redkost: u32, tseley: u32) -> Vec<Zapis> {
+    let mut rng = Xorshift32::new(zerno);
     let mut zapisi = Vec::new();
     for shag in 0..shagov {
         if rng.next_u32().is_multiple_of(redkost) {
-            let id = (rng.next_u32() % u32::from(tseley + 1)) as TargetId;
+            let id = rng.next_u32() % (tseley + 1);
             zapisi.push(Zapis {
                 shag,
-                deystvie: Action::Select(id),
+                deystvie: kasanie(id),
             });
         }
     }
@@ -70,7 +48,7 @@ pub fn sledy<G: Game + Clone>(
     predel: u32,
 ) -> (Vec<G>, Vec<(u32, Event)>, G) {
     let mut g = igra.clone();
-    let mut rng = ProstoyRng::new(zerno);
+    let mut rng = Xorshift32::new(zerno);
     let mut sostoyaniya = Vec::new();
     let (sobytiya, _) = proigrat(&mut g, &mut rng, zapisi, kadry, predel, |_, s| {
         sostoyaniya.push(s.clone())
@@ -93,9 +71,9 @@ pub fn proverit_chastoty<G: Game + Clone + PartialEq + std::fmt::Debug>(
     igra: &G,
     zerno: u32,
     predel: u32,
-    tseley: u16,
+    tseley: u32,
 ) {
-    let mut sluchay = ProstoyRng::new(zerno.wrapping_mul(2_654_435_761).max(1));
+    let mut sluchay = Xorshift32::new(zerno.wrapping_mul(2_654_435_761).max(1));
     let mut kasaniya = Vec::new();
     let mut moment = 0u64;
     let konets_mks = u64::from(predel) * 1_000_000 / 60;
@@ -104,16 +82,16 @@ pub fn proverit_chastoty<G: Game + Clone + PartialEq + std::fmt::Debug>(
         if moment > konets_mks {
             break;
         }
-        let id = (sluchay.next_u32() % u32::from(tseley + 1)) as TargetId;
-        kasaniya.push((moment, Action::Select(id)));
+        let id = sluchay.next_u32() % (tseley + 1);
+        kasaniya.push((moment, kasanie(id)));
     }
     for chastota in [60u64, 30, 144, 20, 5] {
         let mut vedomaya = igra.clone();
-        let mut rng = ProstoyRng::new(zerno);
+        let mut rng = Xorshift32::new(zerno);
         let (zapisi, sobytiya, shagov) =
             vesti_po_kadram(&mut vedomaya, &mut rng, &kasaniya, chastota, predel);
         assert!(
-            matches!(vedomaya.status(), Status::Done { .. }),
+            matches!(vedomaya.status(), Status::Finished { .. }),
             "зерно {zerno}, {chastota} кадров: игра не пройдена"
         );
         // От 10 кадров в секунду номера шагов совпадают с формулой.
@@ -128,7 +106,7 @@ pub fn proverit_chastoty<G: Game + Clone + PartialEq + std::fmt::Debug>(
         }
         for kadry in [&[1u32][..], &[2], &[6], &[1, 6, 0, 3, 2, 0, 0, 5, 4]] {
             let mut povtor = igra.clone();
-            let mut rng = ProstoyRng::new(zerno);
+            let mut rng = Xorshift32::new(zerno);
             let (sobytiya_povtora, shagov_povtora) =
                 proigrat(&mut povtor, &mut rng, &zapisi, kadry, predel, |_, _| {});
             assert_eq!(
@@ -142,4 +120,60 @@ pub fn proverit_chastoty<G: Game + Clone + PartialEq + std::fmt::Debug>(
             );
         }
     }
+}
+
+/// Коды событий одной аркады, по которым проверяется музыка.
+pub struct KodyMuzyki {
+    /// Появился обычный предмет и облегчённый.
+    pub predmet: &'static str,
+    pub legkiy: &'static str,
+    pub uspeh: &'static str,
+    pub promah: &'static str,
+}
+
+/// Ведёт уровень музыки по событиям игры отдельно от её кода и сверяет:
+/// уровень в состоянии верен после каждого шага, а событие `muzyka` приходит
+/// на каждую смену и только на неё.
+pub fn proverit_muzyku<G: Game>(
+    sostoyaniya: &[G],
+    sobytiya: &[(u32, Event)],
+    tsel: u32,
+    kody: &KodyMuzyki,
+    uroven_igry: impl Fn(&G) -> i32,
+    gde: &str,
+) {
+    use arcades::muzyka::*;
+    let (mut uroven, mut podryad, mut ostalos) = (OSNOVA, 0u32, tsel);
+    let mut legkiy = false;
+    for (i, s) in sostoyaniya.iter().enumerate() {
+        let do_shaga = uroven;
+        let mut smena = None;
+        for (_, e) in sobytiya.iter().filter(|(sh, _)| *sh == i as u32) {
+            if e.code == kody.legkiy {
+                legkiy = true;
+            } else if e.code == kody.predmet {
+                legkiy = false;
+            } else if e.code == kody.uspeh {
+                podryad = if legkiy { 0 } else { podryad + 1 };
+                ostalos -= 1;
+                if ostalos == 1 {
+                    uroven = POCHTI;
+                } else if ostalos > 1 && podryad >= 2 {
+                    uroven = POLUCHAETSYA;
+                }
+            } else if e.code == kody.promah {
+                podryad = 0;
+                if uroven == POLUCHAETSYA {
+                    uroven = OSNOVA;
+                }
+            } else if e.code == EV_MUZYKA {
+                smena = Some(e.value);
+            }
+        }
+        assert_eq!(uroven_igry(s), uroven, "{gde}, шаг {i}");
+        let zhdyom = (uroven != do_shaga).then_some(uroven);
+        assert_eq!(smena, zhdyom, "{gde}, шаг {i}: событие музыки");
+    }
+    assert_eq!(ostalos, 0, "{gde}: собрано не всё");
+    assert_eq!(uroven, POCHTI, "{gde}: к концу звучит «почти готово»");
 }

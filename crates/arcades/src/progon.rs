@@ -5,30 +5,7 @@
 //! применяется перед первым шагом кадра, а если шагов в кадре нет, перед
 //! следующим шагом. Пробный запуск и тесты пользуются этим же кодом.
 
-use crate::dogovor::{Action, Event, Game, Rng, Status};
-
-/// Самый простой повторяемый генератор (xorshift32) для тестов и пробного
-/// запуска. В игре генератор даёт ядро.
-#[derive(Clone, Debug)]
-pub struct ProstoyRng(pub u32);
-
-impl ProstoyRng {
-    pub fn new(zerno: u32) -> Self {
-        // Нулевое состояние xorshift не покидает нуля.
-        ProstoyRng(if zerno == 0 { 0x9E37_79B9 } else { zerno })
-    }
-}
-
-impl Rng for ProstoyRng {
-    fn next_u32(&mut self) -> u32 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.0 = x;
-        x
-    }
-}
+use contract::{Action, Event, Game, Rng, Status};
 
 /// Действие с номером шага, перед которым оно применяется.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

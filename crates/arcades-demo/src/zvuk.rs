@@ -1,6 +1,7 @@
 //! Звук пробного запуска: звуки событий и музыка по этапам.
 
 use arcades_view::muzyka::Sloi;
+use arcades_view::resursy::CHASTI_MUZYKI as CHASTI;
 use macroquad::audio::{
     load_sound_from_bytes, play_sound, set_sound_volume, stop_sound, PlaySoundParams, Sound,
 };
@@ -11,7 +12,6 @@ use std::sync::{Arc, Mutex};
 
 /// Музыка тише звуков событий, чтобы их было слышно.
 const GROMKOST_MUZYKI: f32 = 0.6;
-const CHASTI: [&str; 5] = ["vstuplenie", "osnova", "poluchaetsya", "pochti", "final"];
 
 /// Пять записей музыки одной аркады.
 #[derive(Clone)]
@@ -165,7 +165,7 @@ impl Muzykant {
     }
 
     /// Уровень из события `muzyka`.
-    pub fn uroven(&mut self, n: u32) {
+    pub fn uroven(&mut self, n: i32) {
         self.sloi.uroven(n);
     }
 

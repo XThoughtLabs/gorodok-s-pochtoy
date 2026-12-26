@@ -7,17 +7,17 @@
 //! - 1: «получается», два успеха подряд без помощи; пропадает после промаха;
 //! - 2: «почти готово», остался один предмет; держится до конца.
 
-use crate::dogovor::Event;
+use contract::Event;
 
 pub const EV_MUZYKA: &str = "muzyka";
 
-pub const OSNOVA: u32 = 0;
-pub const POLUCHAETSYA: u32 = 1;
-pub const POCHTI: u32 = 2;
+pub const OSNOVA: i32 = 0;
+pub const POLUCHAETSYA: i32 = 1;
+pub const POCHTI: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Muzyka {
-    pub uroven: u32,
+    pub uroven: i32,
     /// Успехов подряд без помощи и без промахов.
     pub uspehov_podryad: u32,
 }
@@ -38,7 +38,7 @@ impl Muzyka {
             uroven,
             uspehov_podryad: 0,
         };
-        (m, Event::new(EV_MUZYKA, uroven))
+        (m, Event::with(EV_MUZYKA, uroven))
     }
 
     /// Предмет собран. `s_pomoshchyu`: это был облегчённый предмет.
@@ -69,11 +69,11 @@ impl Muzyka {
         self.smenit(novyy)
     }
 
-    fn smenit(&mut self, novyy: u32) -> Option<Event> {
+    fn smenit(&mut self, novyy: i32) -> Option<Event> {
         if novyy == self.uroven {
             return None;
         }
         self.uroven = novyy;
-        Some(Event::new(EV_MUZYKA, novyy))
+        Some(Event::with(EV_MUZYKA, novyy))
     }
 }

@@ -9,8 +9,8 @@
 //! поимки, результат.
 
 use crate::chisla;
-use crate::dogovor::{Action, Event, Game, Rng, Shape, Status, Target, TargetId};
 use crate::muzyka::Muzyka;
+use contract::{codes, Action, Event, Game, Rng, Shape, Status, Target, TargetId, Trigger};
 
 pub const KOLONOK: u8 = 3;
 /// Цели колонок: три прямоугольника с зазором 40 px внутри безопасной области.
@@ -27,7 +27,7 @@ pub const EV_OREH_LEGKIY: &str = "oreh-legkiy";
 pub const EV_POYMAN: &str = "oreh-tyuk";
 pub const EV_MIMO: &str = "oreh-pum";
 pub const EV_SCHET: &str = "schet";
-pub const EV_KONETS: &str = "arkada-konets";
+pub const EV_KONETS: &str = codes::FINISHED;
 pub const EV_CHISLA_OSHIBKA: &str = "chisla-oshibka";
 
 /// Числа настройки. Времена в шагах по 1/60 секунды.
@@ -222,7 +222,7 @@ impl Orehopad {
             legkiy,
             vid,
         });
-        Event::new(if legkiy { EV_OREH_LEGKIY } else { EV_OREH }, u32::from(kolonka))
+        Event::with(if legkiy { EV_OREH_LEGKIY } else { EV_OREH }, i32::from(kolonka))
     }
 }
 
@@ -235,7 +235,7 @@ impl Game for Orehopad {
         // вместо плохой остаётся встроенное число, а ядро получает событие.
         let (c, oshibka) = Chisla::iz_teksta_s_oshibkoy(chisla);
         if let Some(o) = oshibka {
-            sobytiya.push(Event::new(EV_CHISLA_OSHIBKA, o.stroka as u32));
+            sobytiya.push(Event::with(EV_CHISLA_OSHIBKA, o.stroka as i32));
         }
         self.chisla = c;
         let (muzyka, sobytie_muzyki) = Muzyka::nachat(self.chisla.tsel);
@@ -252,15 +252,18 @@ impl Game for Orehopad {
             stupen: stupen.clamp(1, 3),
             muzyka,
         };
-        sobytiya.push(Event::new(EV_START, 0));
+        sobytiya.push(Event::new(EV_START));
         sobytiya.push(sobytie_muzyki);
         sobytiya
     }
 
     fn act(&mut self, a: Action, _rng: &mut dyn Rng) -> Vec<Event> {
-        let Action::Select(id) = a;
+        // Переносить здесь нечего: перенос с цели на цель не действие этой игры.
+        let Action::Target(TargetId(id)) = a else {
+            return Vec::new();
+        };
         let idyot = matches!(self.vid.faza, Faza::Pauza(_) | Faza::Padaet(_));
-        if !idyot || id >= TargetId::from(KOLONOK) {
+        if !idyot || id >= u32::from(KOLONOK) {
             return Vec::new();
         }
         let kolonka = id as u8;
@@ -268,7 +271,7 @@ impl Game for Orehopad {
             return Vec::new();
         }
         self.vid.korzinka = kolonka;
-        vec![Event::new(EV_KORZINKA, u32::from(kolonka))]
+        vec![Event::with(EV_KORZINKA, i32::from(kolonka))]
     }
 
     fn step(&mut self, rng: &mut dyn Rng) -> Vec<Event> {
@@ -303,13 +306,13 @@ impl Game for Orehopad {
                     v.poymano += 1;
                     v.promahov_podryad = 0;
                     let mut sobytiya = vec![
-                        Event::new(EV_POYMAN, u32::from(oreh.kolonka)),
-                        Event::new(EV_SCHET, v.poymano),
+                        Event::with(EV_POYMAN, i32::from(oreh.kolonka)),
+                        Event::with(EV_SCHET, v.poymano as i32),
                     ];
                     sobytiya.extend(v.muzyka.uspeh(oreh.legkiy, v.tsel.saturating_sub(v.poymano)));
                     if v.poymano >= v.tsel {
                         v.faza = Faza::Konets;
-                        sobytiya.push(Event::new(EV_KONETS, 0));
+                        sobytiya.push(Event::new(EV_KONETS));
                     } else {
                         v.faza = Faza::Pauza(self.chisla.pauza);
                     }
@@ -317,7 +320,7 @@ impl Game for Orehopad {
                 } else {
                     v.promahov_podryad += 1;
                     v.faza = Faza::Pauza(self.chisla.pauza);
-                    let mut sobytiya = vec![Event::new(EV_MIMO, u32::from(oreh.kolonka))];
+                    let mut sobytiya = vec![Event::with(EV_MIMO, i32::from(oreh.kolonka))];
                     sobytiya.extend(v.muzyka.promah());
                     sobytiya
                 }
@@ -331,14 +334,14 @@ impl Game for Orehopad {
         }
         (0..KOLONOK)
             .map(|k| Target {
-                id: TargetId::from(k),
+                id: TargetId(u32::from(k)),
                 shape: Shape::Rect {
                     x: KOLONKA_X0 + KOLONKA_SHAG * i32::from(k),
                     y: KOLONKA_Y,
                     w: KOLONKA_W,
                     h: KOLONKA_H,
                 },
-                on_touch: true,
+                trigger: Trigger::OnTouch,
             })
             .collect()
     }
@@ -346,7 +349,9 @@ impl Game for Orehopad {
     fn hint(&self) -> Option<TargetId> {
         match self.vid.faza {
             // Облегчённый орех сам придёт в корзинку, показывать нечего.
-            Faza::Padaet(o) if !o.legkiy && o.kolonka != self.vid.korzinka => Some(TargetId::from(o.kolonka)),
+            Faza::Padaet(o) if !o.legkiy && o.kolonka != self.vid.korzinka => {
+                Some(TargetId(u32::from(o.kolonka)))
+            }
             _ => None,
         }
     }
@@ -357,8 +362,8 @@ impl Game for Orehopad {
 
     fn status(&self) -> Status {
         match self.vid.faza {
-            Faza::Konets => Status::Done {
-                helps: self.vid.pomoshchey,
+            Faza::Konets => Status::Finished {
+                hints_after_misses: self.vid.pomoshchey,
             },
             _ => Status::Running,
         }

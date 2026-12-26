@@ -1,7 +1,7 @@
 //! Общие части сцен: подсказка, счёт, похвала, кнопка «назад».
 
 use crate::holst::{Holst, Tsvet};
-use arcades::dogovor::Shape;
+use contract::Shape;
 
 pub const BELYY: Tsvet = Tsvet::rgb(255, 255, 255);
 pub const ZOLOTOY: Tsvet = Tsvet::rgb(255, 205, 60);
@@ -12,17 +12,24 @@ pub const NAZAD_X: f32 = 340.0;
 pub const NAZAD_Y: f32 = 80.0;
 pub const NAZAD_R: f32 = 80.0;
 
+/// Плавный ход от 0 до 1: мягко трогается и мягко останавливается.
+pub fn plavno(dolya: f32) -> f32 {
+    let t = dolya.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Плавное «дыхание» от 0 до 1, один раз в секунду с небольшим.
 pub fn dyhanie(vremya: f32) -> f32 {
     0.5 + 0.5 * (vremya * 5.0).sin()
 }
 
-/// Подсказка: мягко светящаяся рамка вокруг цели и стрелка над ней.
+/// Подсказка: рамка вокруг цели, которая мягко дышит, и стрелка к ней. Сама
+/// цель остаётся открытой: по её цвету ребёнок и узнаёт, что нажимать.
 pub fn podskazka(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
     let d = dyhanie(vremya);
-    let svet = BELYY.s_prozrachnostyu(0.25 + 0.2 * d);
     match *tsel {
         Shape::Rect { x, y, w, h: vys } => {
+            let svet = BELYY.s_prozrachnostyu(0.25 + 0.2 * d);
             let (x, y, w, vys) = (x as f32, y as f32, w as f32, vys as f32);
             h.pryamougolnik(x, y, w, vys, svet.s_prozrachnostyu(0.10 + 0.10 * d));
             let t = 12.0;
@@ -30,11 +37,32 @@ pub fn podskazka(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
             h.pryamougolnik(x, y + vys - t, w, t, svet);
             h.pryamougolnik(x, y, t, vys, svet);
             h.pryamougolnik(x + w - t, y, t, vys, svet);
-            strelka(h, x + w / 2.0, y + 60.0 + 30.0 * d, false);
+        }
+        Shape::Circle { cx, cy, r } => {
+            let (cx, cy, r) = (cx as f32, cy as f32, r as f32 + 8.0 + 14.0 * d);
+            const CHASTEY: u32 = 48;
+            let tochka = |i: u32| {
+                let ugol = i as f32 * std::f32::consts::TAU / CHASTEY as f32;
+                (cx + r * ugol.cos(), cy + r * ugol.sin())
+            };
+            for i in 0..CHASTEY {
+                let (a, b) = (tochka(i), tochka(i + 1));
+                h.liniya(a.0, a.1, b.0, b.1, 12.0, BELYY);
+            }
+        }
+    }
+    strelka_podskazki(h, tsel, vremya);
+}
+
+/// Где стрелка подсказки: над целью, а у высокой цели под ней.
+pub fn strelka_podskazki(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
+    let d = dyhanie(vremya);
+    match *tsel {
+        Shape::Rect { x, y, w, .. } => {
+            strelka(h, x as f32 + w as f32 / 2.0, y as f32 + 60.0 + 30.0 * d, false);
         }
         Shape::Circle { cx, cy, r } => {
             let (cx, cy, r) = (cx as f32, cy as f32, r as f32);
-            h.krug(cx, cy, r + 30.0 + 25.0 * d, svet);
             // Наверху кнопка «назад» и счёт, поэтому у высокой цели стрелка снизу.
             if cy < 540.0 {
                 strelka(h, cx, cy + r + 150.0 - 30.0 * d, true);
@@ -121,5 +149,27 @@ pub fn pohvala(h: &mut dyn Holst, proshlo: f32) {
         let y = 540.0 + 200.0 * (1.0 - poyavlenie) + kachanie;
         let r = if i == 1 { 170.0 } else { 130.0 };
         zvezda(h, x, y, r * poyavlenie.max(0.05), ZOLOTOY);
+    }
+}
+
+/// Тишина перед подсказкой: 8 секунд без касаний.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tishina {
+    sekund: f32,
+}
+
+impl Tishina {
+    pub const DO_PODSKAZKI: f32 = 8.0;
+
+    pub fn kadr(&mut self, dt: f32) {
+        self.sekund += dt;
+    }
+
+    pub fn kasanie(&mut self) {
+        self.sekund = 0.0;
+    }
+
+    pub fn pora_podskazat(&self) -> bool {
+        self.sekund >= Self::DO_PODSKAZKI
     }
 }

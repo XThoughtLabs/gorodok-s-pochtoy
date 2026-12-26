@@ -1,8 +1,5 @@
 //! Холст 1920×1080: простые фигуры в точках холста.
 
-pub const HOLST_W: f32 = 1920.0;
-pub const HOLST_H: f32 = 1080.0;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tsvet {
     pub r: u8,
@@ -24,6 +21,18 @@ impl Tsvet {
             ..self
         }
     }
+
+    /// Смесь с другим цветом: 0 это этот цвет, 1 это другой.
+    pub fn smes(self, drugoy: Tsvet, dolya: f32) -> Self {
+        let d = dolya.clamp(0.0, 1.0);
+        let kanal = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * d).round() as u8;
+        Tsvet {
+            r: kanal(self.r, drugoy.r),
+            g: kanal(self.g, drugoy.g),
+            b: kanal(self.b, drugoy.b),
+            a: self.a + (drugoy.a - self.a) * d,
+        }
+    }
 }
 
 /// То, на чём рисует сцена. Порядок вызовов это порядок слоёв: позже значит выше.
@@ -36,35 +45,44 @@ pub trait Holst {
     fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), tsvet: Tsvet);
 }
 
-/// Как холст ложится в окно: безопасная область 1440×1080 видна всегда,
-/// поля по бокам видны, если окно шире.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Okno {
-    pub masshtab: f32,
-    pub sdvig_x: f32,
-    pub sdvig_y: f32,
+/// Часть холста: точка (0, 0) рисунка ложится в (`x`, `y`), размеры умножаются
+/// на `k`. Так один и тот же рисунок идёт и в сцену, и на плитку меню.
+pub struct Chast<'a> {
+    pub h: &'a mut dyn Holst,
+    pub x: f32,
+    pub y: f32,
+    pub k: f32,
 }
 
-impl Okno {
-    pub fn novoe(shirina: f32, vysota: f32) -> Self {
-        let masshtab = (shirina / 1440.0).min(vysota / HOLST_H).max(0.001);
-        Okno {
-            masshtab,
-            sdvig_x: (shirina - HOLST_W * masshtab) / 2.0,
-            sdvig_y: (vysota - HOLST_H * masshtab) / 2.0,
-        }
+impl Holst for Chast<'_> {
+    fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, tsvet: Tsvet) {
+        let k = self.k;
+        self.h
+            .pryamougolnik(self.x + x * k, self.y + y * k, w * k, h * k, tsvet);
     }
-
-    /// Точка окна в точках холста.
-    pub fn v_holst(&self, x: f32, y: f32) -> (f32, f32) {
-        (
-            (x - self.sdvig_x) / self.masshtab,
-            (y - self.sdvig_y) / self.masshtab,
-        )
+    fn krug(&mut self, cx: f32, cy: f32, r: f32, tsvet: Tsvet) {
+        let k = self.k;
+        self.h.krug(self.x + cx * k, self.y + cy * k, r * k, tsvet);
     }
-
-    /// Точка холста в точках окна.
-    pub fn v_okno(&self, x: f32, y: f32) -> (f32, f32) {
-        (x * self.masshtab + self.sdvig_x, y * self.masshtab + self.sdvig_y)
+    fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, tsvet: Tsvet) {
+        let k = self.k;
+        self.h
+            .oval(self.x + cx * k, self.y + cy * k, rx * k, ry * k, tsvet);
+    }
+    fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, tolshchina: f32, tsvet: Tsvet) {
+        let (x, y, k) = (self.x, self.y, self.k);
+        self.h.liniya(
+            x + x1 * k,
+            y + y1 * k,
+            x + x2 * k,
+            y + y2 * k,
+            tolshchina * k,
+            tsvet,
+        );
+    }
+    fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), tsvet: Tsvet) {
+        let (x, y, k) = (self.x, self.y, self.k);
+        let p = |t: (f32, f32)| (x + t.0 * k, y + t.1 * k);
+        self.h.treugolnik(p(a), p(b), p(c), tsvet);
     }
 }

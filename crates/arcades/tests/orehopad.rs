@@ -2,23 +2,24 @@
 
 mod obshchee;
 
-use arcades::dogovor::*;
 use arcades::muzyka::*;
 use arcades::orehopad::*;
-use arcades::progon::{nomer_shaga, proigrat, vesti_po_kadram, ProstoyRng, Zapis};
+use arcades::progon::{nomer_shaga, proigrat, vesti_po_kadram, Zapis};
+use contract::rng::Xorshift32;
+use contract::*;
 use obshchee::*;
 
-fn nachataya(stupen: u8, zerno: u32) -> (Orehopad, ProstoyRng) {
+fn nachataya(stupen: u8, zerno: u32) -> (Orehopad, Xorshift32) {
     let mut g = Orehopad::new();
-    let mut rng = ProstoyRng::new(zerno);
+    let mut rng = Xorshift32::new(zerno);
     let s = g.start(stupen, "", &mut rng);
-    assert_eq!(s, vec![Event::new(EV_START, 0), Event::new(EV_MUZYKA, 0)]);
+    assert_eq!(s, vec![Event::new(EV_START), Event::new(EV_MUZYKA)]);
     (g, rng)
 }
 
 /// Игрок, который нарочно уводит корзинку от обычного ореха.
 /// Возвращает игру в момент, когда только что появился облегчённый орех.
-fn do_legkogo_oreha(stupen: u8, zerno: u32) -> (Orehopad, ProstoyRng) {
+fn do_legkogo_oreha(stupen: u8, zerno: u32) -> (Orehopad, Xorshift32) {
     let (mut g, mut rng) = nachataya(stupen, zerno);
     for _ in 0..g.predel_shagov() {
         if let Faza::Padaet(o) = g.view().faza {
@@ -27,7 +28,7 @@ fn do_legkogo_oreha(stupen: u8, zerno: u32) -> (Orehopad, ProstoyRng) {
             }
             if o.kolonka == g.view().korzinka {
                 let v_storonu = (o.kolonka + 1) % KOLONOK;
-                g.act(Action::Select(TargetId::from(v_storonu)), &mut rng);
+                g.act(kasanie(u32::from(v_storonu)), &mut rng);
             }
         }
         g.step(&mut rng);
@@ -43,7 +44,7 @@ fn bez_edinogo_kasaniya_igra_konchaetsya() {
             let predel = g.predel_shagov();
             let (_, sobytiya, konets) = sledy(&g, zerno, &[], &[1], predel);
             assert_eq!(konets.view().poymano, 5, "ступень {stupen}, зерно {zerno}");
-            assert!(matches!(konets.status(), Status::Done { .. }));
+            assert!(matches!(konets.status(), Status::Finished { .. }));
             assert_eq!(skolko(&sobytiya, EV_KONETS), 1);
         }
     }
@@ -58,15 +59,15 @@ fn pri_lyubyh_kasaniyah_igra_konchaetsya_v_predel() {
         let zapisi = sluchaynye_zapisi(zerno ^ 0xABCD, predel, 1 + zerno % 40, 3);
         let (_, sobytiya, konets) = sledy(&g, zerno, &zapisi, &[1], predel);
         assert!(
-            matches!(konets.status(), Status::Done { .. }),
+            matches!(konets.status(), Status::Finished { .. }),
             "зерно {zerno}: игра не кончилась"
         );
         assert_eq!(konets.view().poymano, 5);
         // Счёт идёт подряд: 1, 2, 3, 4, 5.
-        let schet: Vec<u32> = sobytiya
+        let schet: Vec<i32> = sobytiya
             .iter()
             .filter(|(_, e)| e.code == EV_SCHET)
-            .map(|(_, e)| e.n)
+            .map(|(_, e)| e.value)
             .collect();
         assert_eq!(schet, vec![1, 2, 3, 4, 5]);
     }
@@ -125,7 +126,7 @@ fn sdvig_na_shag_ne_menyaet_prohozhdenie() {
             .collect();
         for ryad in [&zapisi, &ranshe] {
             let (_, _, konets) = sledy(&g, zerno, ryad, &[1], predel);
-            assert!(matches!(konets.status(), Status::Done { .. }));
+            assert!(matches!(konets.status(), Status::Finished { .. }));
             assert_eq!(konets.view().poymano, 5);
         }
     }
@@ -151,7 +152,7 @@ fn kasanie_pered_shagom_prilyota_lovit_a_shagom_pozzhe_net() {
     let kasanie = |shag| {
         [Zapis {
             shag,
-            deystvie: Action::Select(TargetId::from(kolonka)),
+            deystvie: kasanie(u32::from(kolonka)),
         }]
     };
     // Касание перед шагом прилёта: пойман. На шаг позже: мимо.
@@ -191,7 +192,7 @@ fn legkiy_oreh_lovitsya_pri_lyubom_dvizhenii_korzinki() {
                 let mut sobytiya = Vec::new();
                 for s in 0..vsego {
                     if s == shag {
-                        g.act(Action::Select(TargetId::from(kolonka)), &mut rng);
+                        g.act(kasanie(u32::from(kolonka)), &mut rng);
                     }
                     sobytiya.extend(g.step(&mut rng));
                 }
@@ -207,7 +208,7 @@ fn legkiy_oreh_lovitsya_pri_lyubom_dvizhenii_korzinki() {
         let (mut g, mut rng) = (g0.clone(), rng0.clone());
         let mut poyman = false;
         for s in 0..vsego {
-            g.act(Action::Select(TargetId::from((s % 3) as u8)), &mut rng);
+            g.act(kasanie(u32::from((s % 3) as u8)), &mut rng);
             poyman |= g.step(&mut rng).iter().any(|e| e.code == EV_POYMAN);
         }
         assert!(poyman);
@@ -220,7 +221,7 @@ fn pervyy_oreh_padaet_v_korzinku_dazhe_esli_eyo_peredvinuli() {
         for kolonka in 0..KOLONOK {
             let (mut g, mut rng) = nachataya(3, zerno);
             // Корзинку можно передвинуть ещё до первого ореха.
-            g.act(Action::Select(TargetId::from(kolonka)), &mut rng);
+            g.act(kasanie(u32::from(kolonka)), &mut rng);
             while !matches!(g.view().faza, Faza::Padaet(_)) {
                 g.step(&mut rng);
             }
@@ -313,10 +314,10 @@ fn podskazka_pokazyvaet_kolonku_oreha() {
     for _ in 0..g.predel_shagov() {
         if let Faza::Padaet(o) = g.view().faza {
             if !o.legkiy && o.kolonka != g.view().korzinka {
-                assert_eq!(g.hint(), Some(TargetId::from(o.kolonka)));
+                assert_eq!(g.hint(), Some(TargetId(u32::from(o.kolonka))));
                 videli = true;
                 // Послушались подсказки: орех пойман.
-                g.act(Action::Select(g.hint().unwrap()), &mut rng);
+                g.act(Action::Target(g.hint().unwrap()), &mut rng);
                 assert_eq!(g.hint(), None);
             }
         }
@@ -328,33 +329,32 @@ fn podskazka_pokazyvaet_kolonku_oreha() {
         0,
         "кто слушает подсказку, тому помощь не нужна"
     );
-    assert_eq!(g.status(), Status::Done { helps: 0 });
+    assert_eq!(
+        g.status(),
+        Status::Finished {
+            hints_after_misses: 0
+        }
+    );
 }
 
 #[test]
 fn deystviya_vne_igry_i_chuzhie_tseli_nichego_ne_menyayut() {
     let mut g = Orehopad::new();
-    let mut rng = ProstoyRng::new(1);
-    assert!(g.act(Action::Select(0), &mut rng).is_empty());
+    let mut rng = Xorshift32::new(1);
+    assert!(g.act(kasanie(0), &mut rng).is_empty());
     assert!(g.step(&mut rng).is_empty());
     let (mut g, mut rng) = nachataya(1, 1);
     let do_ = g.clone();
-    assert!(g.act(Action::Select(3), &mut rng).is_empty());
-    assert!(g.act(Action::Select(999), &mut rng).is_empty());
-    assert!(
-        g.act(Action::Select(1), &mut rng).is_empty(),
-        "корзинка уже в колонке 1"
-    );
+    assert!(g.act(kasanie(3), &mut rng).is_empty());
+    assert!(g.act(kasanie(999), &mut rng).is_empty());
+    assert!(g.act(kasanie(1), &mut rng).is_empty(), "корзинка уже в колонке 1");
     assert_eq!(g, do_);
-    assert_eq!(
-        g.act(Action::Select(2), &mut rng),
-        vec![Event::new(EV_KORZINKA, 2)]
-    );
+    assert_eq!(g.act(kasanie(2), &mut rng), vec![Event::with(EV_KORZINKA, 2)]);
     // После конца игра не отвечает.
     let predel = g.predel_shagov();
     proigrat(&mut g, &mut rng, &[], &[1], predel, |_, _| {});
     let konets = g.clone();
-    assert!(g.act(Action::Select(0), &mut rng).is_empty());
+    assert!(g.act(kasanie(0), &mut rng).is_empty());
     assert!(g.step(&mut rng).is_empty());
     assert_eq!(g, konets);
 }
@@ -376,13 +376,13 @@ fn chisla_iz_teksta() {
     assert_eq!((c.tsel, c.pauza, c.padenie[0]), (1, 1, 1200));
     // Плохая строка: событие об ошибке, а верные строки всё равно приняты.
     let mut g = Orehopad::new();
-    let s = g.start(1, "tsel = 2\nerunda\npauza = 30", &mut ProstoyRng::new(1));
+    let s = g.start(1, "tsel = 2\nerunda\npauza = 30", &mut Xorshift32::new(1));
     assert_eq!(
         s,
         vec![
-            Event::new(EV_CHISLA_OSHIBKA, 2),
-            Event::new(EV_START, 0),
-            Event::new(EV_MUZYKA, 0)
+            Event::with(EV_CHISLA_OSHIBKA, 2),
+            Event::new(EV_START),
+            Event::new(EV_MUZYKA)
         ]
     );
     assert_eq!((g.chisla().tsel, g.chisla().pauza), (2, 30));
@@ -396,7 +396,7 @@ fn chisla_iz_teksta() {
     assert!(c.padenie_legkoe > *c.padenie.iter().max().unwrap());
     // Свои числа меняют игру.
     let mut g = Orehopad::new();
-    let mut rng = ProstoyRng::new(1);
+    let mut rng = Xorshift32::new(1);
     g.start(1, "tsel = 2", &mut rng);
     let predel = g.predel_shagov();
     proigrat(&mut g, &mut rng, &[], &[1], predel, |_, _| {});
@@ -424,17 +424,17 @@ fn chastota_kadrov_ne_menyaet_igru() {
 
 #[test]
 fn kadr_bez_shagov_i_predel_shesti_shagov() {
-    let kasanie = [(1_000u64, Action::Select(2))];
+    let ranee = [(1_000u64, kasanie(2))];
     // 144 кадра: первые два кадра без шагов, касание ждёт первого шага.
     let (mut g, mut rng) = nachataya(1, 5);
-    let (zapisi, _, _) = vesti_po_kadram(&mut g, &mut rng, &kasanie, 144, 10);
+    let (zapisi, _, _) = vesti_po_kadram(&mut g, &mut rng, &ranee, 144, 10);
     assert_eq!(zapisi[0].shag, 0);
     // 5 кадров в секунду: накоплено 12 шагов, выполняется шесть за кадр.
     let (mut g, mut rng) = nachataya(1, 5);
     let (_, _, shagov) = vesti_po_kadram(&mut g, &mut rng, &[], 5, 600);
     assert_eq!(shagov, 600);
     let (mut g, mut rng) = nachataya(1, 5);
-    let pozdnee = [(450_000u64, Action::Select(2))];
+    let pozdnee = [(450_000u64, kasanie(2))];
     let (zapisi, _, _) = vesti_po_kadram(&mut g, &mut rng, &pozdnee, 5, 600);
     assert_eq!(
         zapisi[0].shag, 12,
@@ -455,7 +455,7 @@ fn predel_veren_pri_kraynih_chislah() {
             for zerno in 1..=5u32 {
                 for ubegaet in [false, true] {
                     let mut g = Orehopad::new();
-                    let mut rng = ProstoyRng::new(zerno);
+                    let mut rng = Xorshift32::new(zerno);
                     g.start(stupen, chisla, &mut rng);
                     let predel = g.predel_shagov();
                     let mut shagov = 0u32;
@@ -464,10 +464,7 @@ fn predel_veren_pri_kraynih_chislah() {
                         if ubegaet {
                             if let Faza::Padaet(o) = g.view().faza {
                                 if o.kolonka == g.view().korzinka {
-                                    g.act(
-                                        Action::Select(TargetId::from((o.kolonka + 1) % KOLONOK)),
-                                        &mut rng,
-                                    );
+                                    g.act(kasanie(u32::from((o.kolonka + 1) % KOLONOK)), &mut rng);
                                 }
                             }
                         }
@@ -507,7 +504,7 @@ fn muzyka_po_etapam() {
         let predel = g.predel_shagov();
         let zapisi = sluchaynye_zapisi(zerno.wrapping_mul(19), predel, 25, 3);
         let (sost, sobytiya, _) = sledy(&g, zerno, &zapisi, &[1], predel);
-        let (mut uroven, mut podryad, mut ostalos) = (0u32, 0u32, g.view().tsel);
+        let (mut uroven, mut podryad, mut ostalos) = (OSNOVA, 0u32, g.view().tsel);
         let mut legkiy = false;
         for (i, s) in sost.iter().enumerate() {
             let do_shaga = uroven;
@@ -531,7 +528,7 @@ fn muzyka_po_etapam() {
                             uroven = OSNOVA;
                         }
                     }
-                    c if c == EV_MUZYKA => smena = Some(e.n),
+                    c if c == EV_MUZYKA => smena = Some(e.value),
                     _ => {}
                 }
             }
@@ -552,8 +549,12 @@ fn muzyka_po_etapam() {
 fn muzyka_v_nachale() {
     for (tsel, uroven) in [(1u32, POCHTI), (2, OSNOVA), (5, OSNOVA)] {
         let mut g = Orehopad::new();
-        let s = g.start(1, &format!("tsel = {tsel}"), &mut ProstoyRng::new(1));
-        let muzyka: Vec<u32> = s.iter().filter(|e| e.code == EV_MUZYKA).map(|e| e.n).collect();
+        let s = g.start(1, &format!("tsel = {tsel}"), &mut Xorshift32::new(1));
+        let muzyka: Vec<i32> = s
+            .iter()
+            .filter(|e| e.code == EV_MUZYKA)
+            .map(|e| e.value)
+            .collect();
         assert_eq!(muzyka, vec![uroven], "цель {tsel}");
         assert_eq!(g.view().muzyka.uroven, uroven);
     }

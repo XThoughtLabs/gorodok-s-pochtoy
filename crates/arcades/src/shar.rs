@@ -7,11 +7,11 @@
 //! Все положения в долях точки холста: 256 долей в одной точке.
 
 use crate::chisla;
-use crate::dogovor::{Action, Event, Game, Rng, Shape, Status, Target, TargetId};
 use crate::muzyka::Muzyka;
+use contract::{codes, Action, Event, Game, Rng, Shape, Status, Target, TargetId, Trigger};
 
 pub const DOLEY: i32 = 256;
-pub const ISKRA_ID: TargetId = 0;
+pub const ISKRA_ID: TargetId = TargetId(0);
 /// Радиус зоны нажатия искорки: круг 200 px.
 pub const ISKRA_R: i32 = 100;
 /// Где может находиться центр искорки (точки холста).
@@ -32,7 +32,7 @@ pub const EV_SOBRANA: &str = "iskra-zvon";
 pub const EV_GASNET: &str = "iskra-gasnet";
 pub const EV_SCHET: &str = "schet";
 pub const EV_SADITSYA: &str = "shar-saditsya";
-pub const EV_KONETS: &str = "arkada-konets";
+pub const EV_KONETS: &str = codes::FINISHED;
 pub const EV_CHISLA_OSHIBKA: &str = "chisla-oshibka";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,7 +310,7 @@ impl PoletNaShare {
                     ostalos: c.polet_legkoy,
                 },
             });
-            return Event::new(EV_ISKRA_LEGKAYA, 0);
+            return Event::new(EV_ISKRA_LEGKAYA);
         }
         // Обычная: случайное место не ближе заданного к шару и вне мёртвой зоны.
         // Попыток конечное число; если все неудачны, берётся самая дальняя из них.
@@ -357,7 +357,7 @@ impl PoletNaShare {
                 ostalos: c.zhizn[self.i()],
             },
         });
-        Event::new(EV_ISKRA, 0)
+        Event::new(EV_ISKRA)
     }
 
     fn sobrana(&mut self, x: i32, y: i32) -> Vec<Event> {
@@ -365,12 +365,12 @@ impl PoletNaShare {
         v.posledniy = Some(Sled { x, y, sobrana: true });
         v.sobrano += 1;
         v.promahov_podryad = 0;
-        let mut sobytiya = vec![Event::new(EV_SOBRANA, 0), Event::new(EV_SCHET, v.sobrano)];
+        let mut sobytiya = vec![Event::new(EV_SOBRANA), Event::with(EV_SCHET, v.sobrano as i32)];
         sobytiya.extend(v.muzyka.uspeh(v.legkaya, v.tsel.saturating_sub(v.sobrano)));
         if v.sobrano >= v.tsel {
             v.faza = Faza::Posadka(self.chisla.posadka);
             v.faza_vsego = self.chisla.posadka;
-            sobytiya.push(Event::new(EV_SADITSYA, 0));
+            sobytiya.push(Event::new(EV_SADITSYA));
         } else {
             v.faza = Faza::Pauza(self.chisla.pauza);
             v.faza_vsego = self.chisla.pauza;
@@ -416,7 +416,7 @@ impl Game for PoletNaShare {
         // вместо плохой остаётся встроенное число, а ядро получает событие.
         let (c, oshibka) = Chisla::iz_teksta_s_oshibkoy(chisla);
         if let Some(o) = oshibka {
-            sobytiya.push(Event::new(EV_CHISLA_OSHIBKA, o.stroka as u32));
+            sobytiya.push(Event::with(EV_CHISLA_OSHIBKA, o.stroka as i32));
         }
         self.chisla = c;
         let stupen = stupen.clamp(1, 3);
@@ -435,14 +435,13 @@ impl Game for PoletNaShare {
             legkaya: false,
             muzyka,
         };
-        sobytiya.push(Event::new(EV_START, 0));
+        sobytiya.push(Event::new(EV_START));
         sobytiya.push(sobytie_muzyki);
         sobytiya
     }
 
     fn act(&mut self, a: Action, _rng: &mut dyn Rng) -> Vec<Event> {
-        let Action::Select(id) = a;
-        if id != ISKRA_ID {
+        if a != Action::Target(ISKRA_ID) {
             return Vec::new();
         }
         if let Faza::Iskra(mut s) = self.vid.faza {
@@ -455,7 +454,7 @@ impl Game for PoletNaShare {
                 };
                 self.vid.faza = Faza::Iskra(s);
                 self.vid.faza_vsego = self.chisla.polet;
-                return vec![Event::new(EV_LETIT, 0)];
+                return vec![Event::new(EV_LETIT)];
             }
         }
         Vec::new()
@@ -471,7 +470,7 @@ impl Game for PoletNaShare {
                 } else {
                     self.vid.faza = Faza::Pauza(self.chisla.pauza);
                     self.vid.faza_vsego = self.chisla.pauza;
-                    vec![Event::new(EV_VZLETEL, 0)]
+                    vec![Event::new(EV_VZLETEL)]
                 }
             }
             Faza::Pauza(ostalos) => {
@@ -491,7 +490,7 @@ impl Game for PoletNaShare {
                     Vec::new()
                 } else {
                     self.vid.faza = Faza::Konets;
-                    vec![Event::new(EV_KONETS, 0)]
+                    vec![Event::new(EV_KONETS)]
                 }
             }
             Faza::Iskra(mut s) => match s.sostoyanie {
@@ -510,7 +509,7 @@ impl Game for PoletNaShare {
                         });
                         self.vid.faza = Faza::Pauza(self.chisla.pauza);
                         self.vid.faza_vsego = self.chisla.pauza;
-                        let mut sobytiya = vec![Event::new(EV_GASNET, 0)];
+                        let mut sobytiya = vec![Event::new(EV_GASNET)];
                         sobytiya.extend(self.vid.muzyka.promah());
                         sobytiya
                     }
@@ -556,7 +555,7 @@ impl Game for PoletNaShare {
                         cy: s.y / DOLEY,
                         r: ISKRA_R,
                     },
-                    on_touch: true,
+                    trigger: Trigger::OnTouch,
                 }]
             }
             _ => Vec::new(),
@@ -576,8 +575,8 @@ impl Game for PoletNaShare {
 
     fn status(&self) -> Status {
         match self.vid.faza {
-            Faza::Konets => Status::Done {
-                helps: self.vid.pomoshchey,
+            Faza::Konets => Status::Finished {
+                hints_after_misses: self.vid.pomoshchey,
             },
             _ => Status::Running,
         }

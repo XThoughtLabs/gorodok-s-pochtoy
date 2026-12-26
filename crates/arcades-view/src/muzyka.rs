@@ -25,7 +25,7 @@ impl Default for Sloi {
 
 impl Sloi {
     /// Уровень из события `muzyka`.
-    pub fn uroven(&mut self, n: u32) {
+    pub fn uroven(&mut self, n: i32) {
         self.tsel = match n {
             OSNOVA => [1.0, 0.0, 0.0],
             POLUCHAETSYA => [1.0, 1.0, 0.0],

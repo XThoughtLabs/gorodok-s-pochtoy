@@ -4,7 +4,8 @@
 //! заменяется числом события: `"schet": "lesenka-{n}"`. Запись `{1-3}`
 //! значит «три варианта по очереди»: `"oreh-tyuk": "oreh-v-korzinku-{1-3}"`.
 
-use arcades::dogovor::Event;
+use crate::resursy::{ARKADY, NAIBOLSHIY_SCHYOT, ZVUK_PODSKAZKI};
+use contract::Event;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tablitsa {
@@ -76,12 +77,12 @@ impl Tablitsa {
         let (_, kod) = self.pary.iter().find(|(k, _)| k == sobytie.code)?;
         Some(match varianty(kod) {
             Some((do_, ot, po, posle)) => format!("{do_}{}{posle}", ot + raz % (po - ot + 1)),
-            None => kod.replace("{n}", &sobytie.n.to_string()),
+            None => kod.replace("{n}", &sobytie.value.to_string()),
         })
     }
 
     /// Все коды звуков, которые таблица может назвать: их и надо загрузить.
-    /// Число события берётся от 1 до `n_do`.
+    /// Число при событии берётся от 1 до `n_do`.
     pub fn vse_kody(&self, n_do: u32) -> Vec<String> {
         let mut kody = Vec::new();
         for (_, kod) in &self.pary {
@@ -101,6 +102,18 @@ impl Tablitsa {
     pub fn sobytiya(&self) -> impl Iterator<Item = &str> {
         self.pary.iter().map(|(k, _)| k.as_str())
     }
+}
+
+/// Коды звуков всех аркад вместе с подсказкой, без повторов.
+pub fn kody_vseh_arkad() -> Result<Vec<String>, String> {
+    let mut kody = vec![ZVUK_PODSKAZKI.to_string()];
+    for a in ARKADY {
+        let tablitsa = Tablitsa::iz_json(a.zvuki).map_err(|e| format!("{}: {e}", a.kod))?;
+        kody.extend(tablitsa.vse_kody(NAIBOLSHIY_SCHYOT));
+    }
+    kody.sort();
+    kody.dedup();
+    Ok(kody)
 }
 
 /// Разбирает `начало{1-3}конец` на части.

@@ -1,7 +1,7 @@
 //! Сцена «Полёта на шаре» простыми фигурами.
 
 use crate::holst::{Holst, Tsvet};
-use crate::obshchee::{mesto_schyota, zvezda, BELYY, ZOLOTOY};
+use crate::obshchee::{mesto_schyota, plavno, zvezda, BELYY, ZOLOTOY};
 use arcades::shar::{Faza, SostoyanieIskry, Vid, DOLEY};
 
 const NEBO_VERH: Tsvet = Tsvet::rgb(120, 190, 240);
@@ -38,7 +38,6 @@ pub fn narisovat(h: &mut dyn Holst, v: &Vid, vremya: f32) {
         zvezda(h, x, y, 48.0, tsvet);
     }
     let dolya = |ostalos: u32| ostalos as f32 / v.faza_vsego.max(1) as f32;
-    let plavno = |t: f32| t * t * (3.0 - 2.0 * t);
     let opushchen = match v.faza {
         Faza::NeNachata | Faza::Konets => NA_ZEMLE,
         Faza::Vzlet(ostalos) => NA_ZEMLE * plavno(dolya(ostalos)),

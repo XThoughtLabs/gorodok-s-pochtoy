@@ -8,22 +8,29 @@
 //! `--snimki <папка>`: игра играет сама и сохраняет снимки экрана; так
 //! пробный запуск проверяется там, где нет человека с мышью.
 
-mod nazhatiya;
+mod igra;
+mod menyu;
 mod zvuk;
 
-use arcades::dogovor::{Action, Event, Game, Rng, Shape, Status, Target, TargetId};
 use arcades::muzyka::EV_MUZYKA;
-use arcades::orehopad::Orehopad;
-use arcades::progon::ProstoyRng;
-use arcades::shar::PoletNaShare;
-use arcades_view::holst::{Holst, Okno, Tsvet, HOLST_H, HOLST_W};
-use arcades_view::obshchee::{self, BELYY, TYOMNYY, ZOLOTOY};
-use arcades_view::vvod::{tsel_pod_tochkoy, Paltsy, Shagi, Tishina, Zashchita};
-use arcades_view::zvuki::Tablitsa;
-use arcades_view::{orehopad, resursy, shar};
+use arcades_view::holst::{Holst, Tsvet};
+use arcades_view::obshchee::{self, Tishina, TYOMNYY};
+use arcades_view::resursy::{Arkada, ARKADY, ZVUK_PODSKAZKI};
+use arcades_view::zvuki::{kody_vseh_arkad, Tablitsa};
+use contract::rng::Xorshift32;
+use contract::{Event, Shape, Target, TargetId, Trigger, CANVAS_H, CANVAS_W};
+use igra::{zapustit, Zapushchennaya};
+use kit::canvas::Viewport;
+use kit::clock::StepClock;
+use kit::gesture::{Gestures, Outcome, RawInput};
+use kit::gfx::Painter;
+use kit::input::Input;
 use macroquad::experimental::coroutines::Coroutine;
-use macroquad::prelude::*;
-use nazhatiya::{Nazhatie, Nazhatiya};
+use macroquad::prelude::{
+    clear_background, draw_line, draw_mesh, draw_rectangle, draw_triangle, get_frame_time, get_screen_data,
+    next_frame, vec2, Color, Conf, Mesh, Vertex, BLACK,
+};
+use menyu::Vybor;
 use zvuk::{Muzykant, Zvuki};
 
 fn nastroyki_okna() -> Conf {
@@ -32,13 +39,15 @@ fn nastroyki_okna() -> Conf {
         window_width: 1280,
         window_height: 720,
         high_dpi: true,
+        // Как в игре: иначе эмулятор Android не находит подходящий режим экрана.
+        sample_count: 0,
         ..Default::default()
     }
 }
 
-/// Холст поверх macroquad.
+/// Холст поверх macroquad: простых фигур в общем наборе пока нет.
 struct Ekran {
-    okno: Okno,
+    okno: Viewport,
 }
 
 fn tsvet(t: Tsvet) -> Color {
@@ -52,116 +61,54 @@ fn tsvet(t: Tsvet) -> Color {
 
 impl Holst for Ekran {
     fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, t: Tsvet) {
-        let (x, y) = self.okno.v_okno(x, y);
-        draw_rectangle(x, y, w * self.okno.masshtab, h * self.okno.masshtab, tsvet(t));
+        let (x, y) = self.okno.to_screen(x, y);
+        draw_rectangle(x, y, w * self.okno.scale, h * self.okno.scale, tsvet(t));
     }
     fn krug(&mut self, cx: f32, cy: f32, r: f32, t: Tsvet) {
         self.oval(cx, cy, r, r, t);
     }
     fn oval(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, t: Tsvet) {
-        let (x, y) = self.okno.v_okno(cx, cy);
-        draw_ellipse(
-            x,
-            y,
-            rx * self.okno.masshtab,
-            ry * self.okno.masshtab,
-            0.0,
-            tsvet(t),
-        );
+        // Готовый овал движка всегда из 20 граней: на больших видны углы.
+        let (rx, ry) = (rx * self.okno.scale, ry * self.okno.scale);
+        let graney = (rx.max(ry) / 2.0).clamp(16.0, 72.0) as u16;
+        let (x, y) = self.okno.to_screen(cx, cy);
+        let vershina = |x, y| Vertex::new(x, y, 0.0, 0.0, 0.0, tsvet(t));
+        let mut vertices = vec![vershina(x, y)];
+        vertices.extend((0..graney).map(|i| {
+            let ugol = f32::from(i) * std::f32::consts::TAU / f32::from(graney);
+            vershina(x + rx * ugol.cos(), y + ry * ugol.sin())
+        }));
+        draw_mesh(&Mesh {
+            vertices,
+            indices: (0..graney)
+                .flat_map(|i| [0, i + 1, (i + 1) % graney + 1])
+                .collect(),
+            texture: None,
+        });
     }
     fn liniya(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, tolshchina: f32, t: Tsvet) {
-        let (a, b) = (self.okno.v_okno(x1, y1), self.okno.v_okno(x2, y2));
-        draw_line(a.0, a.1, b.0, b.1, tolshchina * self.okno.masshtab, tsvet(t));
+        let (a, b) = (self.okno.to_screen(x1, y1), self.okno.to_screen(x2, y2));
+        draw_line(a.0, a.1, b.0, b.1, tolshchina * self.okno.scale, tsvet(t));
     }
     fn treugolnik(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), t: Tsvet) {
         let p = |(x, y): (f32, f32)| {
-            let (x, y) = self.okno.v_okno(x, y);
+            let (x, y) = self.okno.to_screen(x, y);
             vec2(x, y)
         };
         draw_triangle(p(a), p(b), p(c), tsvet(t));
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Arkada {
-    Orehopad,
-    Shar,
-}
-
-impl Arkada {
-    fn kod(self) -> &'static str {
-        match self {
-            Arkada::Orehopad => "orehopad",
-            Arkada::Shar => "shar",
-        }
-    }
-
-    /// Через сколько секунд после начала вступления запускаются петли
-    /// (поле `osnova_cherez` в списке звуков).
-    fn osnova_cherez(self) -> f32 {
-        match self {
-            Arkada::Orehopad => 2.0,
-            Arkada::Shar => 2.5,
-        }
-    }
-}
-
-enum Igra {
-    Orehopad(Orehopad, orehopad::Stsena),
-    Shar(PoletNaShare),
-}
-
-impl Igra {
-    fn act(&mut self, id: TargetId, rng: &mut dyn Rng) -> Vec<Event> {
-        match self {
-            Igra::Orehopad(g, _) => g.act(Action::Select(id), rng),
-            Igra::Shar(g) => g.act(Action::Select(id), rng),
-        }
-    }
-    fn step(&mut self, rng: &mut dyn Rng) -> Vec<Event> {
-        match self {
-            Igra::Orehopad(g, _) => g.step(rng),
-            Igra::Shar(g) => g.step(rng),
-        }
-    }
-    fn targets(&self) -> Vec<Target> {
-        match self {
-            Igra::Orehopad(g, _) => g.targets(),
-            Igra::Shar(g) => g.targets(),
-        }
-    }
-    fn hint(&self) -> Option<TargetId> {
-        match self {
-            Igra::Orehopad(g, _) => g.hint(),
-            Igra::Shar(g) => g.hint(),
-        }
-    }
-    fn proydena(&self) -> bool {
-        let status = match self {
-            Igra::Orehopad(g, _) => g.status(),
-            Igra::Shar(g) => g.status(),
-        };
-        matches!(status, Status::Done { .. })
-    }
-    fn narisovat(&mut self, h: &mut dyn Holst, dt: f32, vremya: f32) {
-        match self {
-            Igra::Orehopad(g, stsena) => {
-                stsena.obnovit(g.view(), dt);
-                stsena.narisovat(h, g.view(), vremya);
-            }
-            Igra::Shar(g) => shar::narisovat(h, g.view(), vremya),
-        }
-    }
-}
+/// Кнопка «назад» и касание после похвалы.
+const NAZAD: TargetId = TargetId(1000);
 
 /// Одна игра от выбора в меню до похвалы.
 struct Seans {
-    igra: Igra,
-    rng: ProstoyRng,
+    igra: Box<dyn Zapushchennaya>,
+    rng: Xorshift32,
     tablitsa: Tablitsa,
     /// Сколько звуков событий уже сыграно: по нему чередуются варианты.
     sygrano: u32,
-    shagi: Shagi,
     tishina: Tishina,
     /// Касания, которые ждут первого шага следующего кадра с шагами.
     zhdut: Vec<TargetId>,
@@ -173,34 +120,18 @@ struct Seans {
 }
 
 impl Seans {
-    fn novyy(arkada: Arkada, stupen: u8, zerno: u32, zvuki: &Zvuki) -> Self {
-        let mut rng = ProstoyRng::new(zerno);
-        let (mut igra, chisla, tablitsa) = match arkada {
-            Arkada::Orehopad => (
-                Igra::Orehopad(Orehopad::new(), orehopad::Stsena::default()),
-                resursy::OREHOPAD_CHISLA,
-                resursy::OREHOPAD_ZVUKI,
-            ),
-            Arkada::Shar => (
-                Igra::Shar(PoletNaShare::new()),
-                resursy::SHAR_CHISLA,
-                resursy::SHAR_ZVUKI,
-            ),
-        };
-        let sobytiya = match &mut igra {
-            Igra::Orehopad(g, _) => g.start(stupen, chisla, &mut rng),
-            Igra::Shar(g) => g.start(stupen, chisla, &mut rng),
-        };
+    fn novyy(arkada: &Arkada, stupen: u8, zerno: u32, zvuki: &Zvuki) -> Self {
+        let mut rng = Xorshift32::new(zerno);
+        let (igra, sobytiya) = zapustit(arkada, stupen, &mut rng);
         let mut seans = Seans {
             igra,
             rng,
             // Таблица проверена тестом; если её испортили, игра идёт без звуков событий.
-            tablitsa: Tablitsa::iz_json(tablitsa).unwrap_or_default(),
+            tablitsa: Tablitsa::iz_json(arkada.zvuki).unwrap_or_default(),
             sygrano: 0,
-            shagi: Shagi::default(),
             tishina: Tishina::default(),
             zhdut: Vec::new(),
-            muzykant: Muzykant::novyy(zvuki.muzyka(arkada.kod()), arkada.osnova_cherez()),
+            muzykant: Muzykant::novyy(zvuki.muzyka(arkada.kod), arkada.osnova_cherez),
             vremya: 0.0,
             posle_kontsa: None,
             podskazka_zvuchala: false,
@@ -213,7 +144,7 @@ impl Seans {
     fn sobytiya(&mut self, sobytiya: &[Event], zvuki: &Zvuki) {
         for s in sobytiya {
             if s.code == EV_MUZYKA {
-                self.muzykant.uroven(s.n);
+                self.muzykant.uroven(s.value);
             } else if let Some(kod) = self.tablitsa.zvuk(s, self.sygrano) {
                 zvuki.sygrat(&kod);
                 self.sygrano = self.sygrano.wrapping_add(1);
@@ -224,33 +155,36 @@ impl Seans {
     /// Все цели на экране: цели игры и кнопка «назад». После похвалы вместо
     /// целей игры весь экран возвращает в меню.
     fn tseli(&self) -> Vec<Target> {
-        let mut tseli = vec![Target {
+        let nazad = |shape| Target {
             id: NAZAD,
-            shape: Shape::Circle {
-                cx: obshchee::NAZAD_X as i32,
-                cy: obshchee::NAZAD_Y as i32,
-                r: obshchee::NAZAD_R as i32,
-            },
-            on_touch: true,
-        }];
+            shape,
+            trigger: Trigger::OnTouch,
+        };
+        let mut tseli = vec![nazad(Shape::Circle {
+            cx: obshchee::NAZAD_X as i32,
+            cy: obshchee::NAZAD_Y as i32,
+            r: obshchee::NAZAD_R as i32,
+        })];
         match self.posle_kontsa {
             None => tseli.extend(self.igra.targets()),
-            Some(t) if t > 1.0 => tseli.push(Target {
-                id: NAZAD,
-                shape: Shape::Rect {
-                    x: 0,
-                    y: 0,
-                    w: 1920,
-                    h: 1080,
-                },
-                on_touch: true,
-            }),
+            Some(t) if t > 1.0 => tseli.push(nazad(Shape::Rect {
+                x: 0,
+                y: 0,
+                w: CANVAS_W,
+                h: CANVAS_H,
+            })),
             Some(_) => {}
         }
         tseli
     }
 
-    fn kadr(&mut self, dt: f32, zvuki: &Zvuki) {
+    /// Любое касание, даже мимо целей, отодвигает подсказку.
+    fn kosnulis(&mut self) {
+        self.tishina.kasanie();
+        self.podskazka_zvuchala = false;
+    }
+
+    fn kadr(&mut self, dt: f32, shagov: u32, zvuki: &Zvuki) {
         self.vremya += dt;
         self.muzykant.kadr(dt);
         if let Some(t) = &mut self.posle_kontsa {
@@ -258,7 +192,6 @@ impl Seans {
             return;
         }
         self.tishina.kadr(dt);
-        let shagov = self.shagi.kadr(dt);
         for nomer in 0..shagov {
             if nomer == 0 {
                 // Действия кадра идут перед его первым шагом.
@@ -285,7 +218,7 @@ impl Seans {
                 if let Some(t) = self.igra.targets().into_iter().find(|t| t.id == id) {
                     obshchee::podskazka(h, &t.shape, self.vremya);
                     if !self.podskazka_zvuchala {
-                        zvuki.sygrat("podskazka");
+                        zvuki.sygrat(ZVUK_PODSKAZKI);
                         self.podskazka_zvuchala = true;
                     }
                 }
@@ -298,100 +231,15 @@ impl Seans {
     }
 }
 
-/// Кнопка «назад» и касание после похвалы.
-const NAZAD: TargetId = 1000;
-
-/// Цели меню: две аркады и три ступени.
-const MENYU_OREHOPAD: TargetId = 0;
-const MENYU_SHAR: TargetId = 1;
-const MENYU_STUPEN: TargetId = 10;
-
-fn tseli_menyu() -> Vec<Target> {
-    let mut tseli = vec![
-        Target {
-            id: MENYU_OREHOPAD,
-            shape: Shape::Rect {
-                x: 300,
-                y: 180,
-                w: 560,
-                h: 560,
-            },
-            on_touch: true,
-        },
-        Target {
-            id: MENYU_SHAR,
-            shape: Shape::Rect {
-                x: 1060,
-                y: 180,
-                w: 560,
-                h: 560,
-            },
-            on_touch: true,
-        },
-    ];
-    for i in 0..3u16 {
-        tseli.push(Target {
-            id: MENYU_STUPEN + i,
-            shape: Shape::Circle {
-                cx: 660 + 300 * i32::from(i),
-                cy: 900,
-                r: 90,
-            },
-            on_touch: true,
-        });
-    }
-    tseli
-}
-
-fn narisovat_menyu(h: &mut dyn Holst, stupen: u8, vremya: f32) {
-    h.pryamougolnik(0.0, 0.0, 1920.0, 1080.0, Tsvet::rgb(250, 240, 215));
-    // «Орехопад»: орех над корзинкой.
-    h.pryamougolnik(300.0, 180.0, 560.0, 560.0, Tsvet::rgb(244, 222, 184));
-    let prygaet = 20.0 * (vremya * 2.0).sin();
-    h.oval(580.0, 330.0 + prygaet, 70.0, 85.0, Tsvet::rgb(160, 100, 50));
-    h.oval(580.0, 275.0 + prygaet, 76.0, 40.0, Tsvet::rgb(95, 65, 40));
-    h.oval(580.0, 540.0, 190.0, 40.0, Tsvet::rgb(150, 95, 50));
-    h.pryamougolnik(415.0, 540.0, 330.0, 90.0, Tsvet::rgb(150, 95, 50));
-    h.oval(580.0, 540.0, 160.0, 26.0, Tsvet::rgb(95, 60, 35));
-    // «Полёт на шаре»: шар и искорка.
-    h.pryamougolnik(1060.0, 180.0, 560.0, 560.0, Tsvet::rgb(150, 205, 245));
-    let letit = 15.0 * (vremya * 1.5).sin();
-    h.pryamougolnik(1270.0, 560.0 + letit, 80.0, 50.0, Tsvet::rgb(150, 100, 60));
-    h.oval(1310.0, 410.0 + letit, 130.0, 145.0, Tsvet::rgb(235, 90, 80));
-    h.oval(1310.0, 410.0 + letit, 60.0, 145.0, Tsvet::rgb(250, 190, 90));
-    obshchee::zvezda(h, 1520.0, 250.0, 60.0, ZOLOTOY);
-    // Ступени: один, два и три кружка; выбранная обведена.
-    for i in 0..3u8 {
-        let x = 660.0 + 300.0 * f32::from(i);
-        if i + 1 == stupen {
-            h.krug(x, 900.0, 108.0, ZOLOTOY);
-        }
-        h.krug(x, 900.0, 90.0, BELYY);
-        for k in 0..=i {
-            let dx = (f32::from(k) - f32::from(i) / 2.0) * 44.0;
-            h.krug(x + dx, 900.0, 17.0, TYOMNYY);
-        }
-    }
-}
-
-/// Чёрные поля вокруг холста, поверх всего, что вылезло за его край.
-fn polya(okno: &Okno) {
-    let (sh, v) = (screen_width(), screen_height());
-    let (x0, y0) = okno.v_okno(0.0, 0.0);
-    let (x1, y1) = okno.v_okno(HOLST_W, HOLST_H);
-    if x0 > 0.0 {
-        draw_rectangle(0.0, 0.0, x0, v, BLACK);
-        draw_rectangle(x1, 0.0, sh - x1, v, BLACK);
-    }
-    if y0 > 0.0 {
-        draw_rectangle(0.0, 0.0, sh, y0, BLACK);
-        draw_rectangle(0.0, y1, sh, v - y1, BLACK);
-    }
-}
-
 /// Пока читается музыка: три кружка по очереди подпрыгивают.
 fn narisovat_zagruzku(h: &mut dyn Holst, vremya: f32) {
-    h.pryamougolnik(0.0, 0.0, HOLST_W, HOLST_H, Tsvet::rgb(250, 240, 215));
+    h.pryamougolnik(
+        0.0,
+        0.0,
+        CANVAS_W as f32,
+        CANVAS_H as f32,
+        Tsvet::rgb(250, 240, 215),
+    );
     for i in 0..3u8 {
         let y = 540.0 - 40.0 * (vremya * 4.0 - f32::from(i) * 0.7).sin().max(0.0);
         h.krug(860.0 + 100.0 * f32::from(i), y, 30.0, TYOMNYY);
@@ -420,30 +268,54 @@ fn papka_zvukov(argumenty: &[String]) -> String {
 
 /// Что сейчас на экране.
 enum Mesto {
-    Menyu,
+    /// `proshlo`: сколько секунд меню на экране.
+    Menyu {
+        proshlo: f32,
+    },
     /// Музыка выбранной аркады ещё читается.
     Zagruzka {
-        arkada: Arkada,
+        arkada: &'static Arkada,
         chtenie: Coroutine<()>,
         proshlo: f32,
     },
     Igra(Box<Seans>),
 }
 
-/// Больше пяти предметов в этих аркадах не собирают.
-const NAIBOLSHIY_SCHYOT: u32 = 5;
+impl Mesto {
+    fn menyu() -> Self {
+        Mesto::Menyu { proshlo: 0.0 }
+    }
+
+    fn tseli(&self) -> Vec<Target> {
+        match self {
+            // Сразу после игры меню не слушает: второй быстрый удар пальцем
+            // после похвалы не должен тут же запустить другую аркаду.
+            Mesto::Menyu { proshlo } if *proshlo < 0.4 => Vec::new(),
+            Mesto::Menyu { .. } => menyu::tseli(),
+            Mesto::Zagruzka { .. } => Vec::new(),
+            Mesto::Igra(s) => s.tseli(),
+        }
+    }
+}
 
 /// Дольше этого музыку не ждём: играем без неё.
 const ZHDAT_MUZYKU: f32 = 15.0;
 
 /// Режим снимков: какие касания делает игра сама и когда сохраняет экран.
+#[derive(Default)]
 struct Snimki {
     papka: String,
     nomer: u32,
     /// Сколько игр уже сыграно, сколько кадров прошло в меню и сколько снимков в этой игре.
-    seansov: u32,
+    seansov: usize,
     v_menyu: u32,
     v_seanse: u32,
+}
+
+/// Середина цели.
+fn seredina(f: &Shape) -> (f32, f32) {
+    let (x, y, w, h) = f.bounds();
+    ((x + w / 2) as f32, (y + h / 2) as f32)
 }
 
 impl Snimki {
@@ -452,19 +324,19 @@ impl Snimki {
         get_screen_data().export_png(&put);
         self.nomer += 1;
     }
-}
 
-impl Snimki {
     /// Касание, которое игра делает сама за человека.
     fn kasanie(&mut self, mesto: &Mesto) -> Option<(f32, f32)> {
+        let tseli = mesto.tseli();
+        let nazhat =
+            |tak: &dyn Fn(&Target) -> bool| tseli.iter().find(|t| tak(t)).map(|t| seredina(&t.shape));
         match mesto {
-            Mesto::Menyu => {
-                // Выбор второй ступени, потом по очереди обе аркады.
+            Mesto::Menyu { .. } => {
+                // Выбор второй ступени, потом по очереди все аркады.
                 self.v_menyu += 1;
-                match (self.seansov, self.v_menyu) {
-                    (0, 14) => Some((960.0, 900.0)),
-                    (0, 28) => Some((580.0, 430.0)),
-                    (1, 14) => Some((1340.0, 430.0)),
+                match self.v_menyu {
+                    40 if self.seansov == 0 => nazhat(&|t| menyu::vybor(t.id) == Some(Vybor::Stupen(2))),
+                    60 => nazhat(&|t| menyu::vybor(t.id) == Some(Vybor::Arkada(self.seansov))),
                     _ => None,
                 }
             }
@@ -477,11 +349,7 @@ impl Snimki {
                     return None;
                 }
                 let id = s.igra.hint()?;
-                let t = s.igra.targets().into_iter().find(|t| t.id == id)?;
-                Some(match t.shape {
-                    Shape::Rect { x, y, w, h } => ((x + w / 2) as f32, (y + h / 2) as f32),
-                    Shape::Circle { cx, cy, .. } => (cx as f32, cy as f32),
-                })
+                nazhat(&|t| t.id == id)
             }
         }
     }
@@ -489,7 +357,7 @@ impl Snimki {
     /// Снимок, если пора. Возвращает `true`, когда игру пора закончить.
     fn posle_kadra(&mut self, mesto: &Mesto) -> bool {
         match mesto {
-            Mesto::Menyu if self.seansov == 0 && self.v_menyu == 3 => self.sohranit("menyu"),
+            Mesto::Menyu { .. } if self.seansov == 0 && self.v_menyu == 3 => self.sohranit("menyu"),
             Mesto::Igra(s) => {
                 let shag = (s.vremya * 60.0) as u32;
                 if s.posle_kontsa.is_some_and(|t| t > 1.5) {
@@ -499,7 +367,7 @@ impl Snimki {
                     self.v_menyu = 0;
                     return true;
                 }
-                if s.posle_kontsa.is_none() && shag % 300 == 200 && self.v_seanse < 5 {
+                if s.posle_kontsa.is_none() && shag % 300 == 200 && self.v_seanse < 8 {
                     self.sohranit(&format!("{}-igra", self.seansov));
                     self.v_seanse += 1;
                 }
@@ -522,10 +390,7 @@ async fn main() {
         .and_then(|i| argumenty.get(i + 1))
         .map(|p| Snimki {
             papka: p.clone(),
-            nomer: 0,
-            seansov: 0,
-            v_menyu: 0,
-            v_seanse: 0,
+            ..Default::default()
         });
     if let Some(s) = &snimki {
         if let Err(e) = std::fs::create_dir_all(&s.papka) {
@@ -536,23 +401,13 @@ async fn main() {
 
     // Звуки событий читаются, пока на экране меню.
     let zvuki = Zvuki::novye(papka_zvukov(&argumenty));
-    let mut kody: Vec<String> = [resursy::OREHOPAD_ZVUKI, resursy::SHAR_ZVUKI]
-        .iter()
-        .flat_map(|t| {
-            Tablitsa::iz_json(t)
-                .unwrap_or_default()
-                .vse_kody(NAIBOLSHIY_SCHYOT)
-        })
-        .collect();
-    kody.push("podskazka".to_string());
-    kody.sort();
-    kody.dedup();
-    let _chtenie = zvuki.zagruzit_zvuki(kody);
+    let _chtenie = zvuki.zagruzit_zvuki(kody_vseh_arkad().unwrap_or_default());
 
-    let mut nazhatiya = Nazhatiya::novye();
-    let mut paltsy = Paltsy::default();
-    let mut zashchita = Zashchita::default();
-    let mut mesto = Mesto::Menyu;
+    let mut hudozhnik = Painter::new();
+    let mut vvod = Input::new();
+    let mut zhesty = Gestures::new();
+    let mut chasy = StepClock::new();
+    let mut mesto = Mesto::menyu();
     let mut stupen = 1u8;
     let mut zerno = (macroquad::miniquad::date::now() as u64 % 1_000_000) as u32 + 1;
     let mut vremya = 0.0f32;
@@ -564,74 +419,56 @@ async fn main() {
             get_frame_time().min(0.25)
         };
         vremya += dt;
-        let okno = Okno::novoe(screen_width(), screen_height());
+        if hudozhnik.begin() {
+            // Размер окна сменился: начатое касание уже не там.
+            zhesty.cancel();
+        }
+        let okno = *hudozhnik.view();
 
-        let mut sobytiya = nazhatiya.za_kadr();
+        let mut syroe = vvod.poll();
         if let Some(s) = &mut snimki {
-            sobytiya.clear();
+            syroe.clear();
             if let Some((x, y)) = s.kasanie(&mesto) {
-                let (x, y) = okno.v_okno(x, y);
-                sobytiya = vec![
-                    Nazhatie::Nachalo { palets: 0, x, y },
-                    Nazhatie::Konets { palets: 0 },
+                let (x, y) = okno.to_screen(x, y);
+                syroe = vec![
+                    RawInput::Down { pointer: 0, x, y },
+                    RawInput::Up { pointer: 0, x, y },
                 ];
             }
         }
-
-        // Одна защита от дребезга на всё: и на меню, и на игру, и на «назад».
-        zashchita.kadr(dt);
         let mut vybrano = Vec::new();
-        for n in sobytiya {
-            match n {
-                Nazhatie::Konets { palets } => paltsy.podnyal(palets),
-                Nazhatie::Nachalo { palets, x, y } => {
-                    let (x, y) = okno.v_holst(x, y);
-                    let tseli = match &mesto {
-                        Mesto::Menyu => tseli_menyu(),
-                        Mesto::Zagruzka { .. } => Vec::new(),
-                        Mesto::Igra(s) => s.tseli(),
-                    };
-                    let tsel = tsel_pod_tochkoy(&tseli, x, y);
-                    if !paltsy.nachal(palets, tsel.is_some()) {
-                        continue;
-                    }
-                    if let Mesto::Igra(s) = &mut mesto {
-                        // Любое касание, даже мимо, отодвигает подсказку.
-                        s.tishina.kasanie();
-                        s.podskazka_zvuchala = false;
-                    }
-                    if let Some(id) = tsel {
-                        if zashchita.prinyat() {
-                            vybrano.push(id);
-                        }
-                    }
-                }
+        for s in syroe {
+            match (&s, &mut mesto) {
+                (RawInput::Down { .. }, Mesto::Igra(i)) => i.kosnulis(),
+                (RawInput::Resumed, _) => chasy.resume(),
+                _ => {}
+            }
+            // Все цели пробы срабатывают при касании.
+            if let Outcome::Fired(id) = zhesty.feed(s, &okno, &mesto.tseli(), chasy.next_step()) {
+                vybrano.push(id);
             }
         }
+        let shagov = chasy.advance(f64::from(dt));
 
         let mut ekran = Ekran { okno };
         clear_background(BLACK);
         let mut dalshe = None;
         match &mut mesto {
-            Mesto::Menyu => {
+            Mesto::Menyu { proshlo } => {
+                *proshlo += dt;
                 // За кадр меню слушает одно касание: следующее уже не ему.
-                match vybrano.first() {
-                    Some(&id) if id >= MENYU_STUPEN => stupen = (id - MENYU_STUPEN + 1) as u8,
-                    Some(&id) => {
-                        let arkada = if id == MENYU_OREHOPAD {
-                            Arkada::Orehopad
-                        } else {
-                            Arkada::Shar
-                        };
-                        dalshe = Some(Mesto::Zagruzka {
+                match vybrano.first().and_then(|&id| menyu::vybor(id)) {
+                    Some(Vybor::Stupen(s)) => stupen = s,
+                    Some(Vybor::Arkada(i)) => {
+                        dalshe = ARKADY.get(i).map(|arkada| Mesto::Zagruzka {
                             arkada,
-                            chtenie: zvuki.zagruzit_muzyku(arkada.kod()),
+                            chtenie: zvuki.zagruzit_muzyku(arkada.kod),
                             proshlo: 0.0,
                         });
                     }
                     None => {}
                 }
-                narisovat_menyu(&mut ekran, stupen, vremya);
+                menyu::narisovat(&mut ekran, stupen, vremya);
             }
             Mesto::Zagruzka {
                 arkada,
@@ -642,32 +479,30 @@ async fn main() {
                 narisovat_zagruzku(&mut ekran, *proshlo);
                 if chtenie.is_done() || *proshlo > ZHDAT_MUZYKU {
                     zerno = zerno.wrapping_mul(1_664_525).wrapping_add(1_013_904_223) | 1;
-                    dalshe = Some(Mesto::Igra(Box::new(Seans::novyy(
-                        *arkada, stupen, zerno, &zvuki,
-                    ))));
+                    dalshe = Some(Mesto::Igra(Box::new(Seans::novyy(arkada, stupen, zerno, &zvuki))));
                 }
             }
             Mesto::Igra(s) => {
                 if vybrano.contains(&NAZAD) || s.posle_kontsa.is_some_and(|t| t > 6.0) {
                     s.muzykant.ostanovit();
-                    dalshe = Some(Mesto::Menyu);
+                    dalshe = Some(Mesto::menyu());
                 } else {
                     s.zhdut.append(&mut vybrano);
-                    s.kadr(dt, &zvuki);
+                    s.kadr(dt, shagov, &zvuki);
                 }
                 s.narisovat(&mut ekran, dt, &zvuki);
             }
         }
-        polya(&okno);
+        hudozhnik.bars();
         if let Some(s) = &mut snimki {
             if s.posle_kadra(&mesto) {
                 if let Mesto::Igra(i) = &mut mesto {
                     i.muzykant.ostanovit();
                 }
-                if s.seansov >= 2 {
+                if s.seansov >= ARKADY.len() {
                     break;
                 }
-                dalshe = Some(Mesto::Menyu);
+                dalshe = Some(Mesto::menyu());
             }
         }
         if let Some(m) = dalshe {
