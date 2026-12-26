@@ -1,0 +1,31 @@
+# Сборка Rust (Cargo.lock хранится в репозитории)
+target/
+
+# Сборка для Android
+*.apk
+*.aab
+
+# Ключи подписи и пароли: никогда не выкладывать
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+.env
+.env.*
+
+# Личные настройки инструментов
+.mcp.json
+.claude/settings.local.json
+
+# Windows
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Редакторы
+.idea/
+.vscode/
+*.swp
+*~
