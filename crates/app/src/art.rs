@@ -1,6 +1,7 @@
 //! Картинки городка. Площадь и герои загружаются один раз и остаются в памяти, фон
 //! комнаты живёт, пока комната открыта.
 
+use arcades_view::resursy;
 use gorodok_core::content::Resident;
 use gorodok_core::tasks::nuts;
 use kit::assets::{self, Manifest};
@@ -19,6 +20,10 @@ pub mod anim {
     pub const WALK: &str = "idyot";
     pub const TALK: &str = "govorit";
     pub const DOZE: &str = "dremlet";
+    /// Понуро идёт в угол; лицо надутое.
+    pub const TRUDGE: &str = "idyot-v-ugol";
+    /// Дракончик пыхает огоньком.
+    pub const PUFF: &str = "pyhaet-ogonkom";
     /// Лицо, с которым герой говорит, и лицо, когда он ворчит.
     pub const CALM_FACE: &str = "spokoynoe";
     pub const CROSS_FACE: &str = "nadulsya";
@@ -197,8 +202,32 @@ pub async fn load_pigeon(manifest: &Manifest) -> Result<PuppetSprite, String> {
 pub fn needed_animations(r: Option<Resident>) -> &'static [&'static str] {
     match r {
         None => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::WALK, anim::TALK],
-        Some(Resident::Lenivets) => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::TALK, anim::DOZE],
-        Some(_) => &[anim::IDLE, anim::HAPPY, anim::WAVE, anim::TALK],
+        Some(Resident::Lenivets) => &[
+            anim::IDLE,
+            anim::HAPPY,
+            anim::WAVE,
+            anim::TALK,
+            anim::WALK,
+            anim::TRUDGE,
+            anim::DOZE,
+        ],
+        Some(Resident::Drakonchik) => &[
+            anim::IDLE,
+            anim::HAPPY,
+            anim::WAVE,
+            anim::TALK,
+            anim::WALK,
+            anim::TRUDGE,
+            anim::PUFF,
+        ],
+        Some(_) => &[
+            anim::IDLE,
+            anim::HAPPY,
+            anim::WAVE,
+            anim::TALK,
+            anim::WALK,
+            anim::TRUDGE,
+        ],
     }
 }
 
@@ -342,4 +371,70 @@ impl Loading {
 /// Загружает фон комнаты.
 pub async fn load_room(manifest: &Manifest, r: Resident) -> Result<Texture2D, String> {
     image(manifest, &room_code(r)).await
+}
+
+/// Картинки проказы: они в памяти, только пока сегодня кто-то шалит.
+pub struct PrankArt {
+    pub who: Resident,
+    /// Сидит в углу на табуретке с надутым лицом.
+    pub sitting: Texture2D,
+    /// Енот с лейкой, Ёж с ключом. Остальные шалят обычной куклой.
+    pub pose: Option<PuppetSprite>,
+    /// Колесо, закопчённый конверт и огонёк или подушка. Марка и пирог есть в [`Props`].
+    pub things: Vec<Texture2D>,
+}
+
+/// Коды картинок проказы и кукла, если нужна особая.
+fn prank_needs(who: Resident) -> (Vec<String>, Option<&'static str>) {
+    let (things, pose): (&[&str], _) = match who {
+        Resident::Enot => (&[], Some("pozy/enot-s-leykoy")),
+        Resident::Yozh => (&["koleso"], Some("pozy/yozh-krutit-klyuch")),
+        Resident::Drakonchik => (&["konvert-v-sazhe", "ogonyok"], None),
+        Resident::Lenivets => (&["podushka"], None),
+        Resident::Belka | Resident::Kot => (&[], None),
+    };
+    let mut codes = vec![format!("sidit-{}", who.code())];
+    codes.extend(things.iter().map(|c| c.to_string()));
+    (codes, pose)
+}
+
+pub async fn load_prank(manifest: &Manifest, who: Resident) -> Result<PrankArt, String> {
+    let (codes, pose) = prank_needs(who);
+    let sitting = image(manifest, &codes[0]).await?;
+    let mut things = Vec::new();
+    for code in &codes[1..] {
+        things.push(image(manifest, code).await?);
+    }
+    let pose = match pose {
+        Some(p) => Some(PuppetSprite::load(&resursy::fayl_kukly(p)).await?),
+        None => None,
+    };
+    Ok(PrankArt {
+        who,
+        sitting,
+        pose,
+        things,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prank_pictures_and_poses_are_in_the_game() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/");
+        let text = std::fs::read_to_string(format!("{root}manifest.json")).unwrap();
+        let manifest: Manifest = serde_json::from_str(&text).unwrap();
+        for who in Resident::ALL {
+            let (codes, pose) = prank_needs(who);
+            for code in codes {
+                assert!(manifest.images.contains_key(&code), "{code}");
+            }
+            if let Some(p) = pose {
+                let file = format!("{root}{}", resursy::fayl_kukly(p));
+                assert!(std::path::Path::new(&file).exists(), "{file}");
+            }
+        }
+    }
 }

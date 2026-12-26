@@ -74,6 +74,8 @@ impl Resident {
 pub const MUSIC_INTRO: &str = "muz-nachalo";
 pub const MUSIC_TITLE: &str = "muz-zastavka";
 pub const MUSIC_SQUARE: &str = "muz-ploshchad";
+/// Играет, пока житель сидит в углу.
+pub const MUSIC_CORNER: &str = "muz-ugol";
 /// Письмо доставлено: играет, пока хозяин и голубь радуются.
 pub const MUSIC_REWARD: &str = "muz-pismo-doshlo";
 pub const PIGEON_NOTE: &str = "nota-golub-fleyta";
@@ -140,6 +142,15 @@ pub const MECHANISM: Turn = &["mehanizm"];
 pub const FOUNTAIN_FIXED: Turn = &["fontan"];
 pub const CAROUSEL_FIXED: Turn = &["karusel-pochinena"];
 pub const CLOCK_FIXED: Turn = &["chasy"];
+/// Кнопка «Иди в угут» появилась и зовёт.
+pub const CORNER_CALLS: Turn = &["knopka-zovet-bubenchik"];
+/// Житель бежит шалить.
+pub const SCURRY: Turn = &["topotok-s-dobychey"];
+/// Понуро идёт в угол, садится на табуретку.
+pub const TRUDGE: Turn = &["shagi-ponurye"];
+pub const STOOL: Turn = &["taburetka"];
+/// Проказа исправлена.
+pub const FIXED: Turn = &["vse-ispravleno"];
 pub const YUM: Turn = &["nyam-1", "nyam-2", "nyam-3"];
 
 /// Все короткие звуки, которые может назвать ядро.
@@ -168,6 +179,11 @@ pub fn effects() -> Vec<&'static str> {
         CAROUSEL_FIXED,
         CLOCK_FIXED,
         YUM,
+        CORNER_CALLS,
+        SCURRY,
+        TRUDGE,
+        STOOL,
+        FIXED,
     ];
     let mut all = vec![PIGEON_NOTE, YAWN];
     all.extend(turns.into_iter().flatten());

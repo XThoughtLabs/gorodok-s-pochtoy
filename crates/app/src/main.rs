@@ -21,7 +21,7 @@ mod view;
 mod voice;
 mod zastavka;
 
-use art::{Loading, Town};
+use art::{Loading, PrankArt, Town};
 use band::Band;
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
@@ -240,6 +240,8 @@ struct Shell {
     room: Option<Texture2D>,
     /// Картинки аркады, пока открыт дом или она сама.
     stage: Stage,
+    /// Картинки сегодняшней проказы.
+    prank: Option<PrankArt>,
     /// Что сейчас нарисовано. От сцены ядра отстаёт на время занавеса.
     shown: Scene,
     curtain: Curtain,
@@ -397,7 +399,11 @@ impl Shell {
             ),
             Scene::Square => {
                 self.stage.clear(None);
-                (vec![content::MUSIC_SQUARE.to_string()], Ok(None))
+                let mut music = vec![content::MUSIC_SQUARE.to_string()];
+                if self.load_prank().await {
+                    music.push(content::MUSIC_CORNER.to_string());
+                }
+                (music, Ok(None))
             }
             Scene::House(r) => {
                 // Без плитки аркады комната всё равно открывается.
@@ -506,6 +512,21 @@ impl Shell {
         }
     }
 
+    /// Готовит картинки тому, кто сегодня шалит. `true`, если такой есть.
+    async fn load_prank(&mut self) -> bool {
+        let who = self.game.life().day.prank;
+        self.prank.take_if(|p| Some(p.who) != who);
+        let Some(who) = who else { return false };
+        if self.prank.is_none() {
+            match art::load_prank(&self.manifest, who).await {
+                Ok(p) => self.prank = Some(p),
+                // Без особых картинок он шалит обычной куклой.
+                Err(e) => self.journal.line(&format!("prokaza {who:?}: {e}")),
+            }
+        }
+        true
+    }
+
     /// Предмет, который тянут пальцем, и место пальца.
     fn drag(&self) -> Option<(TargetId, (f32, f32))> {
         /// С такого сдвига палец уже тянет, а не нажимает.
@@ -577,6 +598,7 @@ impl Shell {
         let moment = view::Moment {
             game: &self.game,
             stage: &self.stage,
+            prank: self.prank.as_ref(),
             slides: &self.slides,
             reactions: &self.reactions,
             now: self.now,
@@ -648,6 +670,7 @@ fn all_music() -> Vec<String> {
     let mut all = vec![
         content::MUSIC_TITLE,
         content::MUSIC_SQUARE,
+        content::MUSIC_CORNER,
         content::MUSIC_REWARD,
     ];
     all.extend(content::Resident::ALL.map(content::Resident::music));
@@ -840,6 +863,7 @@ async fn main() {
         title: Some(title),
         room: None,
         stage: Stage::default(),
+        prank: None,
         shown: Scene::Title,
         curtain: Curtain::Open,
         ride: None,

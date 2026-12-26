@@ -33,6 +33,10 @@
 | `assets/zvuki/nyam-1.ogg` | [Crunching munching grinding.ogg](https://commons.wikimedia.org/wiki/File:Crunching_munching_grinding.ogg) | stephan | общественное достояние (PD-author) |
 | `assets/zvuki/nyam-2.ogg` | [Crunching munching grinding.ogg](https://commons.wikimedia.org/wiki/File:Crunching_munching_grinding.ogg) | stephan | общественное достояние (PD-author) |
 | `assets/zvuki/nyam-3.ogg` | [Crunching munching grinding.ogg](https://commons.wikimedia.org/wiki/File:Crunching_munching_grinding.ogg) | stephan | общественное достояние (PD-author) |
+| `assets/zvuki/topotok-s-dobychey.ogg` | [Impact Sounds](https://kenney.nl/assets/impact-sounds) | Kenney | CC0 1.0 |
+| `assets/zvuki/shagi-ponurye.ogg` | [Impact Sounds](https://kenney.nl/assets/impact-sounds), [RPG Audio](https://kenney.nl/assets/rpg-audio) | Kenney | CC0 1.0 |
+| `assets/zvuki/taburetka.ogg` | [RPG Audio](https://kenney.nl/assets/rpg-audio) | Kenney | CC0 1.0 |
+| `assets/zvuki/vse-ispravleno.ogg` | [RPG Audio](https://kenney.nl/assets/rpg-audio) | Kenney | CC0 1.0 |
 | `assets/zvuki/kasanie-1.ogg` | [Impact Sounds](https://kenney.nl/assets/impact-sounds) | Kenney | CC0 1.0 |
 | `assets/zvuki/kasanie-2.ogg` | [Impact Sounds](https://kenney.nl/assets/impact-sounds) | Kenney | CC0 1.0 |
 | `assets/zvuki/kasanie-3.ogg` | [Impact Sounds](https://kenney.nl/assets/impact-sounds) | Kenney | CC0 1.0 |

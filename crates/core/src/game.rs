@@ -13,6 +13,7 @@
 
 mod arcade;
 mod house;
+mod prank;
 mod square;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use crate::arcade::Arcade;
 use crate::content::{self, Resident};
 use crate::day::{Life, Phase, Reward};
 use crate::lines::{self, Line, Speaker};
+use crate::prank::Prank;
 use crate::save::Snapshot;
 use crate::speech::{Cue, Speech, Talk};
 use crate::tasks::Task;
@@ -107,6 +109,8 @@ pub enum Actor {
     Round,
     /// В комнате появилась картинка аркады.
     Ticket,
+    /// Кнопку «Иди в угут» нажали, пока голубь и житель говорят.
+    CornerButton,
 }
 
 /// Команда оболочке.
@@ -206,6 +210,8 @@ pub struct Game {
     sad_told: bool,
     /// Марку за последнюю доставку уже показали.
     stamp_told: bool,
+    /// Проказа на площади. В снимок не пишется: после запуска житель уже дома.
+    prank: Option<Prank>,
     /// Рука показывает, куда нажать.
     pointing: bool,
     paused: bool,
@@ -289,6 +295,7 @@ impl Game {
             faster_at: None,
             sad_told: false,
             stamp_told: false,
+            prank: None,
             pointing: false,
             paused: false,
             saving: None,
@@ -341,7 +348,13 @@ impl Game {
         }
         match self.scene {
             Scene::Title => town::title_targets(),
-            Scene::Square => town::square_targets(self.life.day.phase, &self.life.day.letters),
+            Scene::Square => {
+                let mut all = Vec::new();
+                all.extend(self.corner_button().map(|_| town::corner_target()));
+                let day = &self.life.day;
+                all.extend(town::square_targets(day.phase, &day.letters));
+                all
+            }
             Scene::House(r) => {
                 let mut all = town::room_targets(r);
                 all.extend(self.task.iter().flat_map(Task::targets));
@@ -442,6 +455,7 @@ impl Game {
                         self.entering = m.house;
                         out.push(Command::Cancel(m.op));
                     }
+                    self.prank_waits(&mut out);
                     out.extend(self.speech.pause().map(Command::Cancel));
                 }
                 // И при повторе: так закрытие свёрнутой игры повторяет сорвавшуюся запись.
@@ -460,6 +474,7 @@ impl Game {
                 }
             }
         }
+        self.prank_cancelled(&mut out);
         self.settle(&mut out);
         out
     }
@@ -521,7 +536,8 @@ impl Game {
             return;
         }
         self.task_step(out);
-        if !self.speech.quiet() || self.moving.is_some() {
+        self.prank_step(out);
+        if !self.speech.quiet() || self.moving.is_some() || self.prank_plays() {
             return;
         }
         self.idle += 1;
@@ -729,6 +745,7 @@ impl Game {
             self.cart = m.goal;
             out.push(Command::Cancel(m.op));
         }
+        self.prank_waits(out);
         out.extend(self.speech.clear().map(Command::Cancel));
         self.entering = None;
         self.leaving = false;

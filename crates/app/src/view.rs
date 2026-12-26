@@ -1,10 +1,11 @@
 //! Рисование сцен по состоянию ядра. Ничего в игре не меняет.
 
+mod prank;
 mod room;
 
 pub use room::{rests, room};
 
-use crate::art::{anim, Town};
+use crate::art::{anim, PrankArt, Town};
 use crate::motion::{bell_angle, ease, hop, pop, stamp_flight, Reactions, Slides, LETTER_FLIGHT};
 use crate::stage::Stage;
 use contract::{TargetId, CANVAS_H, CANVAS_W};
@@ -26,6 +27,8 @@ pub struct Moment<'a> {
     pub game: &'a Game,
     /// Картинки аркады этого дома.
     pub stage: &'a Stage,
+    /// Картинки сегодняшней проказы.
+    pub prank: Option<&'a PrankArt>,
     /// Где сейчас предметы задания.
     pub slides: &'a Slides,
     pub reactions: &'a Reactions,
@@ -71,18 +74,6 @@ fn house_spot(r: Resident) -> Spot {
         Resident::Kot => spot(440.0, 1056.0, 305.0),
         Resident::Drakonchik => spot(960.0, 1056.0, 330.0),
         Resident::Lenivets => spot(1480.0, 1056.0, 290.0),
-    }
-}
-
-/// Где житель стоит у своего дома: середина ступней.
-fn resident_spot(r: Resident) -> (f32, f32) {
-    match r {
-        Resident::Enot => (326.0, 340.0),
-        Resident::Belka => (1072.0, 334.0),
-        Resident::Yozh => (1592.0, 342.0),
-        Resident::Kot => (335.0, 1064.0),
-        Resident::Drakonchik => (1078.0, 1064.0),
-        Resident::Lenivets => (1590.0, 1062.0),
     }
 }
 
@@ -367,7 +358,10 @@ impl Pen<'_> {
     }
 
     fn resident(&mut self, r: Resident) {
-        let (x, y) = resident_spot(r);
+        if self.m.game.prank().is_some_and(|p| p.who() == r) {
+            return;
+        }
+        let town::Point { x, y } = town::porch(r);
         let (anim, time) = self.resident_anim(r, true);
         self.shadow(x, y - 3.0, 40.0);
         let art = self.art;
@@ -457,7 +451,9 @@ impl Pen<'_> {
     fn corner(&mut self) {
         self.shadow(CORNER.x, CORNER.base - 40.0, CORNER.w * 0.55);
         self.put(&self.art.corner, &CORNER, 1.0);
-        self.put(&self.art.stool, &STOOL, 1.0);
+        if !self.seated() {
+            self.put(&self.art.stool, &STOOL, 1.0);
+        }
         self.put(&self.art.sign, &SIGN, 1.0);
     }
 
@@ -536,6 +532,8 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
         Bench,
         Lamp(usize),
         Cart,
+        Mess,
+        Prankster,
     }
     let (w, h) = (CANVAS_W as f32, CANVAS_H as f32);
     painter.image(&art.ground, 0.0, 0.0, w, h, WHITE);
@@ -553,7 +551,11 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
     ];
     for r in Resident::ALL {
         things.push((house_spot(r).base, Thing::House(r)));
-        things.push((resident_spot(r).1, Thing::Resident(r)));
+        things.push((town::porch(r).y, Thing::Resident(r)));
+    }
+    if let Some(p) = m.game.prank() {
+        things.push((p.spot().y - 1.0, Thing::Mess));
+        things.push((prank::depth(p.at().0), Thing::Prankster));
     }
     things.sort_by(|a, b| a.0.total_cmp(&b.0));
 
@@ -578,9 +580,12 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
                 pen.put(&art.lamp, &LAMPS[i], 1.0);
             }
             Thing::Cart => pen.cart(),
+            Thing::Mess => pen.mess(),
+            Thing::Prankster => pen.prankster(),
         }
     }
     pen.letters();
+    pen.corner_button();
     pen.new_gift();
     if let Some((x, y, w, r)) = pen.stamp(ALBUM.0, ALBUM.1) {
         pen.stamp_picture(x, y, w, r);

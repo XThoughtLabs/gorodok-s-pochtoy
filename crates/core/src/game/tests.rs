@@ -3,6 +3,7 @@
 use super::*;
 use crate::arcade;
 use crate::day::{self, Day, Keep};
+use crate::prank::{self, State};
 use crate::tasks;
 use contract::{rng::Xorshift32, Rng};
 
@@ -243,6 +244,7 @@ impl Shell {
         for _ in 0..20 {
             step += 1;
             self.steps(3 * HINT);
+            self.see_the_prank(n);
             match self.game.life().day.phase {
                 Phase::Choosing => {
                     let letters = self.game.life().day.letters.clone();
@@ -275,6 +277,22 @@ impl Shell {
         for _ in 0..POKES {
             self.send(Input::GoTo(Point::new(at.x + 20.0, at.y - 120.0)));
         }
+    }
+
+    /// Досматривает проказу. Каждый третий раз ребёнок кнопку не нажимает.
+    fn see_the_prank(&mut self, n: usize) {
+        for _ in 0..200 {
+            let Some(who) = self.game.prank().map(Prank::who) else {
+                return;
+            };
+            self.house(who);
+            assert!(self.moving.is_none(), "{who:?} шалит, а дом открывается");
+            if !n.is_multiple_of(3) && self.game.corner_button().is_some() {
+                self.tap(town::CORNER);
+            }
+            self.steps(STEPS_PER_SECOND);
+        }
+        panic!("проказа не кончается: {:?}", self.game.prank());
     }
 
     fn house_day(&mut self, r: Resident, step: usize) {
@@ -623,32 +641,8 @@ fn every_hero_grumbles_after_three_taps_in_turn() {
 /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
 const NO_PLACE_YET: &[&str] = &[
     "golub-albom",
-    "golub-knopka",
-    "golub-idi-v-ugut",
-    "golub-zanyat-on",
-    "golub-zanyat-ona",
     "golub-okoshko",
     "golub-poka",
-    "enot-shalost",
-    "enot-ne-hochetsya",
-    "enot-ne-budu",
-    "enot-oy",
-    "belka-shalost",
-    "belka-ne-hochetsya",
-    "belka-ne-budu",
-    "belka-oy",
-    "yozh-shalost",
-    "yozh-ne-hochetsya",
-    "yozh-ne-budu",
-    "yozh-oy",
-    "kot-shalost",
-    "kot-ne-hochetsya",
-    "kot-ne-budu",
-    "kot-oy",
-    "drakonchik-shalost",
-    "drakonchik-ne-hochetsya",
-    "drakonchik-ne-budu",
-    "drakonchik-oy",
     "lenivets-vstrecha",
     "lenivets-okoshki",
     "lenivets-pogaslo",
@@ -659,10 +653,6 @@ const NO_PLACE_YET: &[&str] = &[
     "lenivets-podushki-podskazka",
     "lenivets-podushki-pomoshch",
     "lenivets-podushki-konets",
-    "lenivets-shalost",
-    "lenivets-ne-hochetsya",
-    "lenivets-ne-budu",
-    "lenivets-oy",
 ];
 
 /// Все реплики, которые прозвучали в пробежке по всем местам игры за много дней.
@@ -1618,4 +1608,244 @@ fn fed_guest_is_the_one_who_is_glad() {
     s.tap(last);
     let glad = Command::React(Actor::Thing(last));
     assert!(s.log.contains(&glad), "{:?}", s.log);
+}
+
+/// Площадь с голосом, на которой житель вот-вот начнёт шалить.
+fn mischief(who: Resident) -> Shell {
+    let mut s = Shell::talking_square();
+    s.game.life.day.prank = Some(who);
+    s.log.clear();
+    s
+}
+
+fn state(s: &Shell) -> Option<State> {
+    s.game.prank().map(Prank::state)
+}
+
+/// Ведёт игру до этого состояния; реплики кончаются через секунду.
+fn until(s: &mut Shell, want: Option<State>) {
+    for _ in 0..200 * STEPS_PER_SECOND {
+        if state(s) == want {
+            return;
+        }
+        s.steps(1);
+        if s.speaking.is_some() && s.game.clock.is_multiple_of(STEPS_PER_SECOND as u64) {
+            s.hush();
+        }
+    }
+    panic!("не дождались {want:?}, идёт {:?}", state(s));
+}
+
+#[test]
+fn two_presses_send_the_prankster_to_the_corner() {
+    for who in Resident::ALL {
+        let mut s = mischief(who);
+        let name = who.code();
+        until(&mut s, Some(State::Waits));
+        let words = [format!("{name}-shalost"), "golub-knopka".to_string()];
+        assert_eq!(s.lines(), words);
+        let kept = &s.saved.last().unwrap().life;
+        assert!(kept.day.pranked);
+        assert_eq!(kept.keep.last_prank, Some(who));
+
+        s.log.clear();
+        s.tap(town::CORNER);
+        assert_eq!(state(&s), Some(State::FirstPair));
+        let pair = [
+            "golub-idi-v-ugut-1".to_string(),
+            format!("{name}-ne-hochetsya"),
+        ];
+        assert_eq!(s.lines(), pair);
+        // Пока говорят, кнопка видна, но только качается.
+        s.tap(town::CORNER);
+        assert!(s.log.contains(&Command::React(Actor::CornerButton)));
+        assert_eq!(state(&s), Some(State::FirstPair));
+        s.hush();
+        s.steps(1);
+        assert_eq!(state(&s), Some(State::Objected));
+
+        s.log.clear();
+        s.tap(town::CORNER);
+        assert_eq!(s.lines(), ["golub-idi-v-ugut-2"]);
+        s.hush();
+        s.steps(1);
+        // Говорит то же, но уже идёт.
+        assert_eq!(state(&s), Some(State::ToCorner));
+        assert_eq!(s.lines()[1..], [format!("{name}-ne-hochetsya")]);
+        assert_eq!(s.game.corner_button(), None);
+        until(&mut s, Some(State::InCorner));
+        assert_eq!(s.game.prank().unwrap().at().0, town::STOOL);
+        s.log.clear();
+        until(&mut s, None);
+        assert_eq!(s.lines(), [format!("{name}-ne-budu")]);
+        assert!(s.log.contains(&Scene::Square.music()));
+        assert_eq!(s.saved.last().unwrap().life.day.prank, None);
+        s.steps(5 * STEPS_PER_SECOND);
+        assert!(s.game.prank().is_none(), "вторая проказа за день");
+    }
+}
+
+#[test]
+fn prank_without_a_press_ends_by_itself_after_a_minute() {
+    let mut s = mischief(Resident::Kot);
+    until(&mut s, Some(State::Waits));
+    s.steps(prank::PATIENCE - 1);
+    assert_eq!(state(&s), Some(State::Waits));
+    s.steps(1);
+    assert_eq!(state(&s), Some(State::Oops));
+    assert_eq!(*s.lines().last().unwrap(), "kot-oy");
+    until(&mut s, None);
+    // После возражения минута идёт заново.
+    let mut s = mischief(Resident::Kot);
+    until(&mut s, Some(State::Waits));
+    s.steps(prank::PATIENCE - 10);
+    s.tap(town::CORNER);
+    s.hush();
+    s.steps(prank::PATIENCE - 10);
+    assert_eq!(state(&s), Some(State::Objected));
+    s.steps(20);
+    assert_eq!(state(&s), Some(State::Oops));
+}
+
+#[test]
+fn prank_stands_still_while_the_child_is_busy() {
+    let ways: [fn(&mut Shell); 3] = [
+        |s| {
+            s.send(Input::Pause);
+            s.send(Input::Resume);
+        },
+        |s| {
+            while s.speaking.is_some() {
+                s.hush();
+            }
+            s.talking = false;
+            s.visit(Resident::Belka);
+            s.steps(prank::PATIENCE * 2);
+            s.tap(town::DOOR);
+            s.tap(town::DOOR);
+            assert_eq!(s.game.scene(), Scene::Square);
+            s.talking = true;
+        },
+        |s| {
+            s.game.life.day.letters = vec![Resident::Belka];
+            s.game.life.day.phase = Phase::Choosing;
+            s.tap(town::letter_target(Resident::Belka));
+            assert_eq!(s.game.corner_button(), None, "на её месте конверт");
+            s.steps(prank::PATIENCE * 2);
+            s.game.life.day.phase = Phase::Choosing;
+            s.speaking.take();
+            s.game.speech.clear();
+        },
+    ];
+    for (i, away) in ways.into_iter().enumerate() {
+        for (from, then, words) in [
+            (State::Comes, State::Plays, None),
+            (State::Plays, State::Waits, None),
+            (State::Waits, State::Waits, None),
+            (
+                State::FirstPair,
+                State::FirstPair,
+                Some("golub-idi-v-ugut-1"),
+            ),
+            (State::Objected, State::Objected, None),
+            (
+                State::SecondPair,
+                State::SecondPair,
+                Some("golub-idi-v-ugut-2"),
+            ),
+            (State::ToCorner, State::InCorner, None),
+            (State::InCorner, State::InCorner, None),
+            (State::Promises, State::Promises, Some("yozh-ne-budu")),
+            (State::Returns, State::Fixes, None),
+            (State::Fixes, State::GoesHome, None),
+        ] {
+            let mut s = mischief(Resident::Yozh);
+            for wait in [State::Waits, State::Objected] {
+                if from as u8 > wait as u8 {
+                    until(&mut s, Some(wait));
+                    s.tap(town::CORNER);
+                }
+            }
+            until(&mut s, Some(from));
+            while s.speaking.is_some() && words.is_none() {
+                s.hush();
+            }
+            away(&mut s);
+            s.log.clear();
+            s.steps(2);
+            assert_eq!(state(&s), Some(then), "способ {i}, было {from:?}");
+            if let Some(words) = words {
+                assert_eq!(s.lines()[0], words, "способ {i}: слова звучат заново");
+            }
+            until(&mut s, if then as u8 <= 5 { Some(then) } else { None });
+        }
+    }
+}
+
+#[test]
+fn restart_evening_and_new_day_end_the_prank_quietly() {
+    let mut s = mischief(Resident::Enot);
+    until(&mut s, Some(State::Waits));
+    let kept = s.saved.last().unwrap().clone();
+    let mut again = Shell::new(Some(kept));
+    again.tap(town::PLAY);
+    again.steps(20 * STEPS_PER_SECOND);
+    assert!(again.game.prank().is_none());
+    assert!(again.game.life().day.pranked);
+
+    s.send(Input::Today(5));
+    s.tap(town::BELL);
+    assert_eq!(s.game.life().day.phase, Phase::Choosing);
+    assert!(s.game.prank().is_none());
+    assert_eq!(s.game.corner_button(), None);
+}
+
+#[test]
+fn house_of_the_prankster_is_closed_and_gets_no_letters() {
+    let mut s = mischief(Resident::Belka);
+    until(&mut s, Some(State::Waits));
+    s.hush();
+    s.house(Resident::Belka);
+    assert!(s.moving.is_none());
+    assert_eq!(*s.lines().last().unwrap(), "golub-zanyat-ona");
+    for _ in 0..50 {
+        s.game.life.day.letters.clear();
+        s.game.life.show_letters();
+        assert!(!s.game.life.day.letters.contains(&Resident::Belka));
+    }
+}
+
+#[test]
+fn pranks_come_after_letters_once_a_day_and_not_twice_by_the_same() {
+    let mut last = None;
+    let (mut days, mut pranks) = (0, 0);
+    let mut life = free_play().life;
+    for date in 1..200 {
+        life.morning(Some(date));
+        life.show_letters();
+        let mut today = 0;
+        while life.day.phase == Phase::Choosing {
+            let to = life.day.letters[0];
+            assert!(life.choose(to));
+            life.enter(to);
+            life.finish(0);
+            life.reward_shown();
+            let evening = life.day.phase == Phase::Evening;
+            assert!(!evening || life.day.prank.is_none());
+            if let Some(who) = life.day.prank.filter(|_| !life.day.pranked) {
+                assert_ne!(Some(who), last);
+                assert!(!life.day.letters.contains(&who));
+                life.prank_begins();
+                last = Some(who);
+                today += 1;
+            }
+        }
+        assert!(today <= 1);
+        days += 1;
+        pranks += today;
+    }
+    assert!(
+        pranks * 10 > days * 7 && pranks < days,
+        "{pranks} из {days}"
+    );
 }

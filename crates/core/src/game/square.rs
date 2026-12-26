@@ -67,6 +67,11 @@ impl Game {
     /// Что голубь скажет, когда долго тихо.
     pub(super) fn square_reminder(&mut self, out: &mut Vec<Command>) {
         self.sound(content::HINT, out);
+        if self.corner_button() == Some(true) {
+            self.pointing = true;
+            self.then("golub-knopka");
+            return;
+        }
         self.remind(false);
     }
 
@@ -87,6 +92,9 @@ impl Game {
         let day = &self.life.day;
         // В первый день рука показывает сразу, без ожидания.
         let now = self.pointing || self.life.first_day();
+        if self.corner_button() == Some(true) && now {
+            return Some(town::CORNER);
+        }
         match day.phase {
             Phase::Choosing if now => day.letters.first().map(|r| town::letter_target(*r)),
             Phase::Road(r) if now => Some(town::house_target(r)),
@@ -105,7 +113,9 @@ impl Game {
             town::BELL => Some((Actor::Bell, content::BELL)),
             _ => None,
         };
-        if let Some((actor, sounds)) = toy {
+        if id == town::CORNER {
+            self.press_corner(out);
+        } else if let Some((actor, sounds)) = toy {
             out.push(Command::React(actor));
             self.sound(sounds, out);
         } else if id == town::POST {
@@ -123,6 +133,7 @@ impl Game {
         if !self.life.choose(r) {
             return;
         }
+        self.prank_waits(out);
         // Дом, у которого стоит тележка, теперь откроется, только если письмо туда.
         self.entering.take_if(|h| *h != r);
         out.push(Command::React(Actor::Letter(r)));
@@ -132,7 +143,17 @@ impl Game {
     }
 
     fn go_to_house(&mut self, r: Resident, before: Pokes, out: &mut Vec<Command>) {
-        if !r.at_home_by_day() {
+        if self.prank.as_ref().is_some_and(|p| p.who() == r) {
+            // Хозяин шалит на площади, дома никого.
+            self.sound(content::NOT_NOW, out);
+            let she = r == Resident::Belka;
+            let code = if she {
+                "golub-zanyat-ona"
+            } else {
+                "golub-zanyat-on"
+            };
+            self.say_once(code, out);
+        } else if !r.at_home_by_day() {
             // Днём ленивец дремлет, тележка к нему не едет.
             self.pokes = before;
             let who = Speaker::Resident(r);

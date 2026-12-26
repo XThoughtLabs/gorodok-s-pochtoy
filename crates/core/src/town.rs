@@ -31,6 +31,8 @@ pub const POST: TargetId = TargetId(10);
 pub const FOUNTAIN: TargetId = TargetId(11);
 pub const TREE: TargetId = TargetId(12);
 pub const BELL: TargetId = TargetId(13);
+/// Кнопка «Иди в угут».
+pub const CORNER: TargetId = TargetId(14);
 /// Свободное место площади. Стоит последним: любая другая цель важнее.
 pub const GROUND: TargetId = TargetId(99);
 const FIRST_HOUSE: u32 = 20;
@@ -114,6 +116,27 @@ pub fn square_targets(phase: Phase, letters: &[Resident]) -> Vec<Target> {
     ]);
     all
 }
+
+/// Кнопка «Иди в угут»: на том же месте, где во время дороги висит крупный конверт.
+pub fn corner_target() -> Target {
+    rect(CORNER, 250, 450, 190, 190)
+}
+
+/// Где житель стоит у своего дома: середина ступней.
+pub fn porch(r: Resident) -> Point {
+    match r {
+        Resident::Enot => Point::new(326.0, 340.0),
+        Resident::Belka => Point::new(1072.0, 334.0),
+        Resident::Yozh => Point::new(1592.0, 342.0),
+        Resident::Kot => Point::new(335.0, 1064.0),
+        Resident::Drakonchik => Point::new(1078.0, 1064.0),
+        Resident::Lenivets => Point::new(1590.0, 1062.0),
+    }
+}
+
+/// Табуретка в уголке и место перед ним, откуда к ней подходят.
+pub const STOOL: Point = Point::new(1158.0, 632.0);
+pub const CORNER_ENTRY: Point = Point::new(1190.0, 738.0);
 
 /// Цели комнаты: дверь обратно на площадь и хозяин. Хозяин стоит справа, середина
 /// комнаты свободна для задания; Кот стоит за столом, и видно его только по пояс, а
@@ -350,7 +373,8 @@ mod tests {
         }
         for n in 0..=3 {
             for phase in [Phase::Choosing, Phase::Free, Phase::Road(Resident::Kot)] {
-                let t = square_targets(phase, &Resident::ALL[..n]);
+                let mut t = square_targets(phase, &Resident::ALL[..n]);
+                t.push(corner_target());
                 assert_eq!(check_targets(&without_ground(t)), Ok(()));
             }
         }

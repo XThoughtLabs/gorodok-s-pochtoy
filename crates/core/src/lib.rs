@@ -11,6 +11,7 @@ pub mod content;
 pub mod day;
 pub mod game;
 pub mod lines;
+pub mod prank;
 pub mod save;
 pub mod speech;
 pub mod tasks;

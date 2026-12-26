@@ -136,6 +136,14 @@ impl Speech {
         cut
     }
 
+    /// Ребёнок занялся другим: обязательная пара прозвучит заново, когда он вернётся.
+    /// Возвращает оборванную операцию.
+    pub fn drop_mandatory(&mut self) -> Option<Op> {
+        self.queue.retain(|t| t.role() != Role::Mandatory);
+        let cut = self.now.take_if(|(_, t)| t.role() == Role::Mandatory);
+        cut.map(|(op, _)| op)
+    }
+
     /// Смена сцены: реплики прежней сцены в новой не звучат.
     pub fn clear(&mut self) -> Option<Op> {
         self.queue.clear();

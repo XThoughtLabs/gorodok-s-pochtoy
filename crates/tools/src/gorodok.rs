@@ -34,7 +34,7 @@ const THINGS: [(&str, &str, u32); 6] = [
 ];
 
 /// Предметы заданий: код, путь внутри исходников, во сколько раз уменьшить.
-const TASK_THINGS: [(&str, &str, u32); 21] = [
+const TASK_THINGS: [(&str, &str, u32); 25] = [
     (
         "kuznechik",
         "meshy/zadaniya-domov/kuznechik-vyrezano.png",
@@ -72,6 +72,23 @@ const TASK_THINGS: [(&str, &str, u32); 21] = [
     ),
     ("podarok-korobka", "predmety/vyrezano/podarok.png", 4),
     ("flazhki", "gorodok/vyrezano/flazhki.png", 1),
+    // То, чем шалят на площади.
+    ("koleso", "geroi/yozh/predmety/yozh-koleso.png", 3),
+    (
+        "konvert-v-sazhe",
+        "geroi/drakonchik/predmety/drakonchik-konvert-v-sazhe.png",
+        2,
+    ),
+    (
+        "ogonyok",
+        "geroi/drakonchik/predmety/drakonchik-ogonyok.png",
+        3,
+    ),
+    (
+        "podushka",
+        "geroi/lenivets/predmety/lenivets-podushka.png",
+        4,
+    ),
 ];
 
 /// Гнездо для шестерёнки: круглая выемка, вырезанная из картинки часов. Код, путь,
@@ -101,9 +118,10 @@ const ROOMS: [(&str, &str, &str); 5] = [
 ];
 
 /// Музыка: утверждённый список лежит в `zvuki/spisok.json`.
-const MUSIC: [&str; 8] = [
+const MUSIC: [&str; 9] = [
     "muz-zastavka",
     "muz-ploshchad",
+    "muz-ugol",
     "muz-dom-enot",
     "muz-dom-belka",
     "muz-dom-yozh",
@@ -280,6 +298,13 @@ pub fn run(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String
     for (code, file, k) in TASK_THINGS {
         let img = open_rgba(&src.join(file))?;
         put.picture(code, &Cut::by_opaque(&img, code)?.of(&img), k)?;
+    }
+    // Наказанный житель вместе с табуреткой.
+    for r in gorodok_core::content::Resident::ALL {
+        let who = r.code();
+        let file = format!("geroi/{who}/{who}-sidit-ispravleno-1024.png");
+        let (code, img) = (format!("sidit-{who}"), open_rgba(&src.join(file))?);
+        put.picture(&code, &Cut::by_opaque(&img, &code)?.of(&img), 3)?;
     }
     let (code, file, middle, r, k) = SOCKET;
     let round: Vec<(f32, f32)> = (0..72)

@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub const GAMES_A_DAY: u8 = 3;
 /// Конвертов на площади не больше.
 pub const MAX_ENVELOPES: usize = 3;
+/// Проказа выпадает в двух случаях из трёх.
+const PRANK_CHANCE: (usize, usize) = (2, 3);
 /// Больше подарков от одного жителя на площадь не помещается.
 pub const MAX_GIFTS: u8 = 2;
 
@@ -65,6 +67,10 @@ pub struct Day {
     pub games: u8,
     pub task: Option<Started>,
     pub reward: Option<Reward>,
+    /// Кому выпало сегодня шалить; `None`, когда проказа кончилась или не выпала.
+    pub prank: Option<Resident>,
+    /// Проказа сегодня уже началась, второй не будет.
+    pub pranked: bool,
 }
 
 /// Ступень сложности одной игры.
@@ -89,6 +95,8 @@ pub struct Keep {
     pub repairs: u8,
     /// Первый день позади: писем столько, сколько задал родитель, рука только подсказывает.
     pub first_day_over: bool,
+    /// Кто шалил в последний раз.
+    pub last_prank: Option<Resident>,
     /// Сколько дней уже сыграно: с этого варианта каждая фраза начинает новый запуск.
     pub days: u32,
 }
@@ -165,6 +173,9 @@ impl Life {
         if let Some(t) = &mut day.task {
             t.round = t.round.min(ROUNDS - 1);
         }
+        // Игру закрыли посреди проказы: житель уже дома и всё исправил.
+        let (began, letters) = (day.pranked, &day.letters);
+        day.prank.take_if(|r| began || letters.contains(r));
         self
     }
 
@@ -229,7 +240,8 @@ impl Life {
         let most = if self.first_day() { 1 } else { MAX_ENVELOPES };
         loop {
             let mut others = self.waiting();
-            others.retain(|r| !self.day.letters.contains(r));
+            // Кто шалит, тому письмо сейчас не привезти.
+            others.retain(|r| !self.day.letters.contains(r) && self.day.prank != Some(*r));
             if self.day.letters.len() >= most || others.is_empty() {
                 return;
             }
@@ -309,6 +321,11 @@ impl Life {
         } else {
             Phase::Free
         };
+        if next == Phase::Evening {
+            self.day.prank = None;
+        } else if task.letter {
+            self.draw_prank();
+        }
         let reward = Reward {
             who: task.who,
             letter: task.letter,
@@ -317,6 +334,26 @@ impl Life {
         };
         self.day.reward = Some(reward);
         Some(reward)
+    }
+
+    /// Жребий проказы: один на каждую доставленную днём письмо, проказа в день одна.
+    /// Шалит тот, кому сейчас нет письма и кто не шалил в прошлый раз.
+    fn draw_prank(&mut self) {
+        if self.day.pranked || self.day.prank.is_some() {
+            return;
+        }
+        let wanted = self.random(PRANK_CHANCE.1) < PRANK_CHANCE.0;
+        let mut who = Resident::ALL.to_vec();
+        who.retain(|r| !self.day.letters.contains(r) && self.keep.last_prank != Some(*r));
+        if wanted && !who.is_empty() {
+            self.day.prank = Some(who[self.random(who.len())]);
+        }
+    }
+
+    /// Проказа началась: сегодня больше не будет, и в следующий раз шалит кто-то другой.
+    pub fn prank_begins(&mut self) {
+        self.day.pranked = true;
+        self.keep.last_prank = self.day.prank;
     }
 
     /// Ступень растёт после двух заданий подряд без подсказок после промахов и падает
