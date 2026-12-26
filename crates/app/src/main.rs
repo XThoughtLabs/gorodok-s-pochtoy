@@ -135,51 +135,71 @@ async fn main() {
     let save_dir = save::save_dir();
     let (saved, loaded) = save::load(&save_dir);
     let mut scene = Scene::new(&saved);
+    // Если сохранение есть, но не читается, игра в него не пишет.
+    let may_write = loaded != save::Loaded::Unreadable;
     let mut save_failed = false;
     let mut last_save_step = 0u64;
 
     let mut input = Input::new();
     let mut gestures = Gestures::new();
+    gestures.set_point_target(Some(scene::BACKGROUND));
     let mut clock = StepClock::new();
     let mut painter = Painter::new();
     let mut effects: Vec<Effect> = Vec::new();
     let mut paused = false;
     let mut fingers_down = 0i32;
+    // Свои монотонные часы: системные могут быть переведены.
+    let mut last_frame = std::time::Instant::now();
 
+    // Закрытие окна сначала сохраняет игру.
+    macroquad::input::prevent_quit();
     sounds.start_loop("fon", 0.5);
 
     loop {
+        let now = std::time::Instant::now();
+        let frame_seconds = now.duration_since(last_frame).as_secs_f64();
+        last_frame = now;
+
         // Смена размера экрана отменяет жест: цель могла уехать из-под пальца.
         if painter.begin() {
             let o = gestures.cancel();
             scene.on_gesture(o, (0.0, 0.0), &mut effects);
         }
         let view = *painter.view();
+        let mut resumed = false;
 
         for raw in input.poll() {
             match raw {
+                // Пауза: приложение свернули или окно потеряло фокус. Событие может
+                // прийти дважды, поэтому обработка безопасна при повторе.
+                RawInput::Paused => {
+                    if !paused {
+                        paused = true;
+                        sounds.stop_all_loops();
+                        if may_write && scene.dirty {
+                            save_failed = save::store(&save_dir, &scene.snapshot()).is_err();
+                            scene.dirty = save_failed;
+                        }
+                    }
+                    fingers_down = 0;
+                }
+                RawInput::Resumed => {
+                    if paused {
+                        paused = false;
+                        resumed = true;
+                        sounds.start_loop("fon", 0.5);
+                        if scene.cart_goal.is_some() {
+                            sounds.start_loop("kolesa", 0.6);
+                        }
+                    }
+                    continue;
+                }
+                // На паузе касания в сцену не подаются.
+                _ if paused => continue,
                 RawInput::Down { .. } => fingers_down += 1,
                 RawInput::Up { .. } | RawInput::Cancel { .. } => {
                     fingers_down = (fingers_down - 1).max(0)
                 }
-                // Сворачивание учитывается только на Android: на Windows движок
-                // сообщает о потере фокуса, но не о возврате.
-                RawInput::Paused if cfg!(target_os = "android") => {
-                    paused = true;
-                    fingers_down = 0;
-                    sounds.stop_all_loops();
-                    save_failed = save::store(&save_dir, &scene.snapshot()).is_err();
-                    scene.dirty = false;
-                }
-                RawInput::Resumed if cfg!(target_os = "android") => {
-                    paused = false;
-                    clock.resume();
-                    sounds.start_loop("fon", 0.5);
-                    if scene.cart_goal.is_some() {
-                        sounds.start_loop("kolesa", 0.6);
-                    }
-                }
-                RawInput::Paused | RawInput::Resumed => {}
             }
             let point = match raw {
                 RawInput::Up { x, y, .. } => view.to_canvas(x, y),
@@ -189,8 +209,11 @@ async fn main() {
             scene.on_gesture(outcome, point, &mut effects);
         }
 
-        if !paused {
-            for _ in 0..clock.advance(macroquad::time::get_frame_time() as f64) {
+        if resumed {
+            // Время паузы в игру не идёт: отсчёт начинается заново.
+            clock.resume();
+        } else if !paused {
+            for _ in 0..clock.advance(frame_seconds) {
                 scene.step(&mut effects);
             }
         }
@@ -205,11 +228,21 @@ async fn main() {
         }
 
         // Сохранение: сразу, когда тележка стоит, и не чаще раза в две секунды в пути.
+        // Неудачная запись повторяется через две секунды.
         let step = clock.next_step();
-        if scene.dirty && (scene.cart_goal.is_none() || step >= last_save_step + SAVE_EVERY_STEPS) {
+        let quitting = macroquad::input::is_quit_requested();
+        let due = if save_failed || scene.cart_goal.is_some() {
+            step >= last_save_step + SAVE_EVERY_STEPS
+        } else {
+            true
+        };
+        if may_write && scene.dirty && (due || quitting) {
             save_failed = save::store(&save_dir, &scene.snapshot()).is_err();
-            scene.dirty = false;
+            scene.dirty = save_failed;
             last_save_step = step;
+        }
+        if quitting {
+            break;
         }
 
         draw(&mut painter, &pictures, &scene);
@@ -225,8 +258,14 @@ async fn main() {
                 save::Loaded::Fresh => "new",
                 save::Loaded::Restored => "restored",
                 save::Loaded::Damaged => "damaged file set aside",
+                save::Loaded::Newer => "newer version file set aside",
+                save::Loaded::Unreadable => "FILE UNREADABLE, not writing",
             },
-            if save_failed { "  WRITE FAILED" } else { "" },
+            match (save_failed, paused) {
+                (true, _) => "  WRITE FAILED",
+                (false, true) => "  PAUSED",
+                _ => "",
+            },
             env!("CARGO_PKG_VERSION")
         );
         painter.rect(250.0, 10.0, 1000.0, 84.0, Color::new(0.0, 0.0, 0.0, 0.45));
@@ -331,14 +370,19 @@ mod asset_tests {
     }
 
     #[test]
-    fn android_package_name_matches_save_folder() {
+    fn android_package_name_matches_save_folder_and_program_name() {
         let manifest =
             std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
                 .unwrap();
-        assert!(manifest.contains("package_name = \"io.github.xthoughtlabs.gorodok.proba\""));
-        let save =
-            std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/save.rs"))
-                .unwrap();
-        assert!(save.contains("/data/data/io.github.xthoughtlabs.gorodok.proba/files"));
+        let line = format!("package_name = \"{}\"", crate::save::ANDROID_PACKAGE);
+        assert!(
+            manifest.contains(&line),
+            "имя пакета в Cargo.toml и в save.rs разное"
+        );
+        // Упаковщик грузит библиотеку по последней части имени пакета.
+        assert_eq!(
+            crate::save::ANDROID_PACKAGE.rsplit('.').next(),
+            Some(env!("CARGO_PKG_NAME"))
+        );
     }
 }

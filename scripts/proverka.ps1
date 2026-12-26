@@ -1,4 +1,4 @@
-# Сценарий проверок для Windows. Те же шаги, что в proverka.sh.
+﻿# Сценарий проверок для Windows. Те же шаги, что в proverka.sh.
 # Запуск из корня репозитория: powershell -ExecutionPolicy Bypass -File scripts\proverka.ps1
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')

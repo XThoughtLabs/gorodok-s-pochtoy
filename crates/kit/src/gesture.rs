@@ -68,12 +68,17 @@ struct Owner {
     pointer: PointerId,
     /// Исходная цель; `None`, если действие уже выдано при касании.
     target: Option<Target>,
+    /// Точка холста, где палец лёг.
+    at: (f32, f32),
 }
 
 /// Распознаватель жестов одной сцены.
 #[derive(Clone, Debug, Default)]
 pub struct Gestures {
     owner: Option<Owner>,
+    /// Цель «точка на фоне»: срабатывает, только если палец поднят не дальше запаса
+    /// от точки касания. Длинный мазок ладонью по фону действием не считается.
+    point_target: Option<TargetId>,
     /// Когда какая цель сработала в последний раз: (цель, номер шага).
     last_fired: Vec<(TargetId, u64)>,
 }
@@ -81,6 +86,11 @@ pub struct Gestures {
 impl Gestures {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Назначает цель «точка на фоне» (см. поле `point_target`).
+    pub fn set_point_target(&mut self, id: Option<TargetId>) {
+        self.point_target = id;
     }
 
     /// Идёт ли сейчас жест.
@@ -113,24 +123,32 @@ impl Gestures {
         targets: &[Target],
         step: u64,
     ) -> Outcome {
-        if self.owner.is_some() {
-            return Outcome::None;
-        }
+        // Тот же указатель не может лечь дважды: значит, его подъём потерялся (мышь
+        // отпустили за окном). Прежний жест снимается, это нажатие считается новым.
+        let stale = match self.owner {
+            Some(o) if o.pointer == pointer => {
+                self.owner = None;
+                o.target.map_or(Outcome::None, |t| Outcome::Cancelled(t.id))
+            }
+            Some(_) => return Outcome::None,
+            None => Outcome::None,
+        };
         let Some(t) = targets
             .iter()
             .find(|t| t.shape.contains(x, y, 0.0))
             .copied()
         else {
-            return Outcome::None;
+            return stale;
         };
         if self.debounced(&t, step) {
-            return Outcome::None;
+            return stale;
         }
         match t.trigger {
             Trigger::OnTouch => {
                 self.owner = Some(Owner {
                     pointer,
                     target: None,
+                    at: (x, y),
                 });
                 self.mark_fired(t.id, step);
                 Outcome::Fired(t.id)
@@ -139,6 +157,7 @@ impl Gestures {
                 self.owner = Some(Owner {
                     pointer,
                     target: Some(t),
+                    at: (x, y),
                 });
                 Outcome::Feedback(t.id)
             }
@@ -183,7 +202,13 @@ impl Gestures {
                 to: other.id,
             };
         }
-        if src.shape.contains(x, y, RELEASE_MARGIN) {
+        let near = if self.point_target == Some(src.id) {
+            let (dx, dy) = (x - owner.at.0, y - owner.at.1);
+            dx * dx + dy * dy <= RELEASE_MARGIN * RELEASE_MARGIN && src.shape.contains(x, y, 0.0)
+        } else {
+            src.shape.contains(x, y, RELEASE_MARGIN)
+        };
+        if near {
             self.mark_fired(src.id, step);
             Outcome::Fired(src.id)
         } else {
@@ -460,6 +485,98 @@ mod tests {
                 to: TargetId(1)
             }
         );
+    }
+
+    #[test]
+    fn point_target_fires_only_near_press_point() {
+        let bg = Target {
+            id: TargetId(99),
+            shape: Shape::Rect {
+                x: 240,
+                y: 0,
+                w: 1440,
+                h: 1080,
+            },
+            trigger: Trigger::OnRelease,
+        };
+        let ts = vec![bg];
+        let mut g = Gestures::new();
+        g.set_point_target(Some(TargetId(99)));
+        g.press(1, 300.0, 900.0, &ts, 0);
+        assert_eq!(
+            g.release(1, 330.0, 900.0, &ts, 1),
+            Outcome::Fired(TargetId(99))
+        );
+        g.press(1, 300.0, 900.0, &ts, 100);
+        assert_eq!(
+            g.release(1, 331.0, 900.0, &ts, 101),
+            Outcome::Cancelled(TargetId(99))
+        );
+        // Мазок через всю площадь действием не считается.
+        g.press(1, 300.0, 900.0, &ts, 200);
+        assert_eq!(
+            g.release(1, 1600.0, 900.0, &ts, 201),
+            Outcome::Cancelled(TargetId(99))
+        );
+    }
+
+    #[test]
+    fn lost_up_does_not_kill_next_press_of_same_pointer() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(MOUSE, 350.0, 350.0, &ts, 0);
+        // Подъём потерян. Новое нажатие той же мышью начинает новый жест.
+        assert_eq!(
+            g.press(MOUSE, 550.0, 350.0, &ts, 50),
+            Outcome::Feedback(TargetId(2))
+        );
+        assert_eq!(
+            g.release(MOUSE, 550.0, 350.0, &ts, 51),
+            Outcome::Fired(TargetId(2))
+        );
+        // Новое нажатие мимо целей снимает старый жест и ничего не начинает.
+        g.press(MOUSE, 350.0, 350.0, &ts, 100);
+        assert_eq!(
+            g.press(MOUSE, 10.0, 10.0, &ts, 150),
+            Outcome::Cancelled(TargetId(1))
+        );
+        assert!(!g.busy());
+    }
+
+    #[test]
+    fn random_sequences_never_give_two_actions_for_one_press() {
+        // Простой генератор, чтобы тест был одинаков при каждом запуске.
+        let mut seed = 12345u32;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let ts = two();
+        let mut g = Gestures::new();
+        let (mut presses, mut fired) = (0u32, 0u32);
+        for step in 0..20_000u64 {
+            let pointer = rnd(3) as u64;
+            let (x, y) = (250.0 + rnd(500) as f32, 250.0 + rnd(300) as f32);
+            let o = match rnd(5) {
+                0 | 1 => {
+                    let o = g.press(pointer, x, y, &ts, step * 20);
+                    if matches!(o, Outcome::Feedback(_)) {
+                        presses += 1;
+                    }
+                    o
+                }
+                // Иногда подъём теряется: этот случай просто пропускается.
+                2 | 3 => g.release(pointer, x, y, &ts, step * 20),
+                _ => g.cancel(),
+            };
+            if matches!(o, Outcome::Fired(_)) {
+                fired += 1;
+            }
+            assert!(fired <= presses, "действий больше, чем принятых нажатий");
+        }
+        assert!(fired > 100, "тест ничего не проверил");
     }
 
     #[test]

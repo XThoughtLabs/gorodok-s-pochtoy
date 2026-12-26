@@ -1,4 +1,4 @@
-# Сборка игры для Windows в папку dist\windows: программа и папка assets рядом.
+﻿# Сборка игры для Windows в папку dist\windows: программа и папка assets рядом.
 # Запуск из корня репозитория: powershell -ExecutionPolicy Bypass -File scripts\sborka-windows.ps1
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')

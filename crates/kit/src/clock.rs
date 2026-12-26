@@ -9,8 +9,16 @@ use contract::STEPS_PER_SECOND;
 /// Наибольшее число шагов за один кадр.
 pub const MAX_STEPS_PER_FRAME: u32 = 6;
 
+const HALF_STEP: f64 = 0.5 / STEPS_PER_SECOND as f64;
+
+impl Default for StepClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Счётчик шагов.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct StepClock {
     /// Накопленное время в секундах, меньше одного шага.
     acc: f64,
@@ -19,8 +27,13 @@ pub struct StepClock {
 }
 
 impl StepClock {
+    /// Отсчёт начинается с середины шага. Иначе при 60 кадрах в секунду малейшая
+    /// неровность часов давала бы то ноль, то два шага за кадр, и движение дрожало бы.
     pub fn new() -> Self {
-        Self::default()
+        StepClock {
+            acc: HALF_STEP,
+            next_step: 0,
+        }
     }
 
     /// Номер шага, который будет выдан следующим. Действие кадра получает этот номер.
@@ -39,7 +52,7 @@ impl StepClock {
         let mut steps = ((self.acc + 1e-9) / step).floor() as u64;
         if steps > MAX_STEPS_PER_FRAME as u64 {
             steps = MAX_STEPS_PER_FRAME as u64;
-            self.acc = 0.0;
+            self.acc = HALF_STEP;
         } else {
             self.acc = (self.acc - steps as f64 * step).max(0.0);
         }
@@ -49,7 +62,7 @@ impl StepClock {
 
     /// Сбрасывает накопленное время. Вызывается при возврате из паузы.
     pub fn resume(&mut self) {
-        self.acc = 0.0;
+        self.acc = HALF_STEP;
     }
 
     /// Доля между двумя шагами, от 0 до 1, для плавного рисования.
@@ -65,9 +78,20 @@ mod tests {
     #[test]
     fn sixty_frames_per_second_give_one_step_each() {
         let mut c = StepClock::new();
-        let total: u32 = (0..60).map(|_| c.advance(1.0 / 60.0)).sum();
-        assert_eq!(total, 60);
-        assert_eq!(c.next_step(), 60);
+        for _ in 0..600 {
+            assert_eq!(c.advance(1.0 / 60.0), 1);
+        }
+        assert_eq!(c.next_step(), 600);
+    }
+
+    #[test]
+    fn uneven_sixty_hertz_frames_still_give_one_step_each() {
+        // Кадры то на 0,1 мс короче, то длиннее: ни один не должен дать 0 или 2 шага.
+        let mut c = StepClock::new();
+        for i in 0..36_000 {
+            let jitter = if i % 2 == 0 { 0.0001 } else { -0.0001 };
+            assert_eq!(c.advance(1.0 / 60.0 + jitter), 1, "кадр {i}");
+        }
     }
 
     #[test]
@@ -91,8 +115,8 @@ mod tests {
     #[test]
     fn short_frames_accumulate() {
         let mut c = StepClock::new();
-        assert_eq!(c.advance(1.0 / 120.0), 0);
-        assert_eq!(c.advance(1.0 / 120.0), 1);
+        let total: u32 = (0..240).map(|_| c.advance(1.0 / 240.0)).sum();
+        assert_eq!(total, 60);
     }
 
     #[test]
@@ -105,17 +129,12 @@ mod tests {
     }
 
     #[test]
-    fn resume_drops_partial_time() {
+    fn resume_returns_to_half_step() {
         let mut c = StepClock::new();
-        c.advance(1.0 / 100.0);
+        c.advance(0.4 / 60.0);
         c.resume();
-        assert_eq!(c.advance(1.0 / 100.0), 0);
-    }
-
-    #[test]
-    fn alpha_is_between_zero_and_one() {
-        let mut c = StepClock::new();
-        c.advance(1.0 / 120.0);
-        assert!((c.alpha() - 0.5).abs() < 0.01);
+        assert!((c.alpha() - 0.5).abs() < 1e-6);
+        assert_eq!(c.advance(0.4 / 60.0), 0);
+        assert_eq!(c.advance(0.2 / 60.0), 1);
     }
 }

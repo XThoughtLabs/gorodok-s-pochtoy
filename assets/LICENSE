@@ -7,13 +7,12 @@
 
 Разрешено:
 - играть в игру;
-- передавать игру другим людям целиком и без изменений, бесплатно.
+- передавать игру другим людям целиком.
 
 Без письменного разрешения правообладателя не разрешено:
 - использовать картинки отдельно от игры;
 - изменять картинки и делать из них новые;
-- включать картинки в другие игры, программы, сайты и товары;
-- использовать картинки для обучения программ, создающих изображения.
+- включать картинки в другие игры, программы, сайты и товары.
 
 Файлы описаний рядом с картинками (kukla.json, manifest.json) относятся к картинкам
 и распространяются на тех же условиях.
@@ -25,7 +24,6 @@ Artwork of the game "Gorodok s pochtoy" (Town with a Post Office)
 © 2026 XThoughtLabs. All rights reserved.
 
 The artwork in this folder is NOT covered by the Apache 2.0 licence of the code.
-You may play the game and pass the whole unmodified game on to others free of
-charge. You may not use, modify or redistribute the artwork separately from the
-game, include it in other works, or use it to train image-generating software
-without written permission of the copyright holder.
+You may play the game and pass the whole game on to others. You may not use,
+modify or redistribute the artwork separately from the game, or include it in
+other works, without written permission of the copyright holder.

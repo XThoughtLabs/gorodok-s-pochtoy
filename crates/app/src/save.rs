@@ -13,6 +13,10 @@ pub const VERSION: u32 = 1;
 const FILE: &str = "sostoyanie.json";
 const TEMP: &str = "sostoyanie.tmp";
 const BAD: &str = "sostoyanie.isporchen.json";
+const NEWER: &str = "sostoyanie.novee.json";
+/// Имя пакета Android. Тест сверяет его с Cargo.toml.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub const ANDROID_PACKAGE: &str = "io.github.xthoughtlabs.proba.gorodok";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -40,8 +44,13 @@ pub enum Loaded {
     Fresh,
     /// Сохранение прочитано.
     Restored,
-    /// Файл был испорчен или от другой версии, отложен в сторону.
+    /// Файл был испорчен, отложен в сторону.
     Damaged,
+    /// Файл записан более новой версией игры, отложен в сторону под своим именем.
+    Newer,
+    /// Файл есть, но не читается (занят другой программой, нет доступа). Он не
+    /// тронут, и игра в него не пишет, чтобы не затереть хорошее сохранение.
+    Unreadable,
 }
 
 /// Папка сохранения этой программы.
@@ -50,7 +59,7 @@ pub fn save_dir() -> PathBuf {
     {
         // Личная папка приложения. Имя пакета пробной сборки задано в Cargo.toml;
         // в настоящей игре папку нужно спрашивать у системы.
-        PathBuf::from("/data/data/io.github.xthoughtlabs.gorodok.proba/files")
+        PathBuf::from(format!("/data/data/{ANDROID_PACKAGE}/files"))
     }
     #[cfg(target_os = "windows")]
     {
@@ -73,23 +82,43 @@ pub fn save_dir() -> PathBuf {
 
 /// Читает сохранение из папки.
 pub fn load(dir: &Path) -> (Snapshot, Loaded) {
+    use std::io::ErrorKind;
     let path = dir.join(FILE);
-    let text = match fs::read_to_string(&path) {
+    // При ошибке чтения файл читается ещё раз.
+    let mut read = fs::read_to_string(&path);
+    if matches!(&read, Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData))
+    {
+        read = fs::read_to_string(&path);
+    }
+    let text = match read {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Snapshot::default(), Loaded::Fresh)
-        }
-        Err(_) => String::new(),
+        Err(e) if e.kind() == ErrorKind::NotFound => return (Snapshot::default(), Loaded::Fresh),
+        // Не текст: файл испорчен.
+        Err(e) if e.kind() == ErrorKind::InvalidData => String::new(),
+        Err(_) => return (Snapshot::default(), Loaded::Unreadable),
     };
+    // Версия читается отдельно: у файла новой версии могут быть другие поля.
+    let version = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v["version"].as_u64());
     match serde_json::from_str::<Snapshot>(&text) {
         Ok(s) if s.version == VERSION && s.cart_x.is_finite() && s.cart_y.is_finite() => {
             (s, Loaded::Restored)
         }
-        _ => {
-            // Испорченный файл не удаляется: его можно будет посмотреть.
-            let _ = fs::rename(&path, dir.join(BAD));
-            (Snapshot::default(), Loaded::Damaged)
+        _ if version.is_some_and(|v| v > VERSION as u64) => {
+            set_aside(dir, &path, NEWER, Loaded::Newer)
         }
+        // Испорченный файл не удаляется: его можно будет посмотреть.
+        _ => set_aside(dir, &path, BAD, Loaded::Damaged),
+    }
+}
+
+/// Откладывает файл в сторону. Если отложить не вышло, файл остаётся на месте и
+/// игра в него не пишет.
+fn set_aside(dir: &Path, path: &Path, name: &str, outcome: Loaded) -> (Snapshot, Loaded) {
+    match fs::rename(path, dir.join(name)) {
+        Ok(()) => (Snapshot::default(), outcome),
+        Err(_) => (Snapshot::default(), Loaded::Unreadable),
     }
 }
 
@@ -142,14 +171,12 @@ mod tests {
 
     #[test]
     fn damaged_file_is_set_aside_and_game_starts_fresh() {
-        for (name, text) in [
-            ("cut", "{\"version\":1,\"taps\":"),
-            ("empty", ""),
-            (
-                "version",
-                "{\"version\":99,\"taps\":1,\"cart_x\":1.0,\"cart_y\":1.0}",
-            ),
-        ] {
+        let cases: [(&str, &[u8]); 3] = [
+            ("cut", b"{\"version\":1,\"taps\":"),
+            ("empty", b""),
+            ("notext", &[0xff, 0xfe, 0x00]),
+        ];
+        for (name, text) in cases {
             let d = temp_dir(name);
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join(FILE), text).unwrap();
@@ -160,6 +187,26 @@ mod tests {
             assert_eq!(load(&d).1, Loaded::Restored);
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[test]
+    fn file_of_newer_version_is_set_aside_under_its_own_name() {
+        let d = temp_dir("newer");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(FILE), "{\"version\":99,\"chto-to\":1}").unwrap();
+        assert_eq!(load(&d), (Snapshot::default(), Loaded::Newer));
+        assert!(d.join(NEWER).exists() && !d.join(BAD).exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn unreadable_file_is_left_alone() {
+        // Папка на месте файла: читать нельзя, но это не «испорченный файл».
+        let d = temp_dir("unreadable");
+        fs::create_dir_all(d.join(FILE)).unwrap();
+        assert_eq!(load(&d), (Snapshot::default(), Loaded::Unreadable));
+        assert!(d.join(FILE).is_dir(), "файл не тронут");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -175,6 +222,14 @@ mod tests {
         store(&d, &a).unwrap();
         fs::write(d.join(TEMP), "{\"version\":1,\"ta").unwrap();
         assert_eq!(load(&d), (a, Loaded::Restored));
+        // Следующая запись идёт через тот же временный файл и заменяет основной целиком.
+        let b = Snapshot { taps: 4, ..a };
+        store(&d, &b).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.join(FILE)).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+        assert!(!d.join(TEMP).exists());
         fs::remove_dir_all(&d).unwrap();
     }
 }

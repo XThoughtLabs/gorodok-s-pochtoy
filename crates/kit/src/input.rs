@@ -7,6 +7,17 @@ use crate::gesture::{RawInput, MOUSE};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::{self, EventHandler, MouseButton, TouchPhase};
 
+/// Все кнопки мыши равны, но у каждой свой номер указателя: подъём правой кнопки
+/// не завершает жест левой, а вторая кнопка во время жеста не учитывается.
+fn mouse_pointer(button: MouseButton) -> u64 {
+    match button {
+        MouseButton::Left => MOUSE,
+        MouseButton::Right => MOUSE - 1,
+        MouseButton::Middle => MOUSE - 2,
+        MouseButton::Unknown => MOUSE - 3,
+    }
+}
+
 /// Источник сырого ввода. Создаётся один раз после открытия окна.
 pub struct Input {
     subscriber: usize,
@@ -24,23 +35,19 @@ impl EventHandler for Collector {
     fn draw(&mut self) {}
 
     fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
-        if button == MouseButton::Left {
-            self.events.push(RawInput::Down {
-                pointer: MOUSE,
-                x: x / self.dpi,
-                y: y / self.dpi,
-            });
-        }
+        self.events.push(RawInput::Down {
+            pointer: mouse_pointer(button),
+            x: x / self.dpi,
+            y: y / self.dpi,
+        });
     }
 
     fn mouse_button_up_event(&mut self, button: MouseButton, x: f32, y: f32) {
-        if button == MouseButton::Left {
-            self.events.push(RawInput::Up {
-                pointer: MOUSE,
-                x: x / self.dpi,
-                y: y / self.dpi,
-            });
-        }
+        self.events.push(RawInput::Up {
+            pointer: mouse_pointer(button),
+            x: x / self.dpi,
+            y: y / self.dpi,
+        });
     }
 
     fn touch_event(&mut self, phase: TouchPhase, id: u64, x: f32, y: f32) {

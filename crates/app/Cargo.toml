@@ -15,7 +15,9 @@ serde_json = { workspace = true }
 # Сборка APK инструментом cargo-quad-apk. Это пробная сборка: у неё своё имя
 # пакета, чтобы она не мешала будущей настоящей игре.
 [package.metadata.android]
-package_name = "io.github.xthoughtlabs.gorodok.proba"
+# Последняя часть имени должна совпадать с именем программы (gorodok): упаковщик
+# грузит библиотеку lib<последняя часть>.so.
+package_name = "io.github.xthoughtlabs.proba.gorodok"
 label = "Городок (проба)"
 version_code = 1
 android_version = 35
