@@ -2018,7 +2018,7 @@ fn interrupted_goodbye_starts_again_from_all_the_windows() {
 }
 
 #[test]
-fn sleeping_town_answers_with_a_cricket_until_the_next_day() {
+fn sleeping_town_answers_with_a_cricket_until_the_new_day() {
     let mut s = at_the_windows();
     put_out(&mut s, 0);
     let night = s.saved.last().cloned();
@@ -2042,6 +2042,32 @@ fn sleeping_town_answers_with_a_cricket_until_the_next_day() {
         s.tap(town::PLAY);
         assert_eq!(s.game.scene(), Scene::Square);
         assert_eq!(s.game.life().day.phase, Phase::Choosing);
+    }
+}
+
+#[test]
+fn play_button_at_night_starts_a_new_day_on_the_same_date() {
+    let mut s = at_the_windows();
+    put_out(&mut s, 0);
+    let night = s.saved.last().cloned();
+    let stamps = s.game.life().keep.clone();
+    for mut s in [s, Shell::new(night)] {
+        s.send(Input::Today(5));
+        s.log.clear();
+        s.tap(town::PLAY);
+        assert_eq!(s.log[0], Command::Sound(content::PLAY));
+        assert!(!s.log.contains(&Command::Music(Some(content::MUSIC_TITLE))));
+        assert_eq!(s.game.scene(), Scene::Square);
+        let life = s.game.life();
+        assert_eq!(life.day.phase, Phase::Choosing);
+        assert_eq!((life.day.date, life.day.games), (Some(5), 0));
+        assert!(!life.day.letters.is_empty() && life.day.delivered.is_empty());
+        assert_eq!(life.keep.days, stamps.days + 1);
+        assert_eq!(life.keep.stamps, stamps.stamps);
+        // Новый день записан: после закрытия игры ночь не возвращается.
+        let mut s = Shell::new(s.saved.last().cloned());
+        s.send(Input::Today(5));
+        assert!(!s.game.asleep());
     }
 }
 

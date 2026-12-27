@@ -120,7 +120,7 @@ impl Title {
         if self.night {
             let moon = moon.map(|t| (t, NIGHT_MOON));
             let sky = |p: &mut Painter| crate::view::sky(p, moon, 1.0, 330.0, self.now);
-            zastavka::draw_night(painter, &self.art, cast, &self.show, sky);
+            zastavka::draw_night(painter, &self.art, cast, &self.show, pressed, sky);
         } else {
             zastavka::draw(painter, &self.art, cast, &self.show, pressed);
         }

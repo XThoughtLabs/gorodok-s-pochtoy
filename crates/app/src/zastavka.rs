@@ -555,6 +555,7 @@ pub fn draw_night(
     art: &Pictures,
     cast: &Cast,
     show: &Show,
+    pressed: bool,
     sky: impl FnOnce(&mut Painter),
 ) {
     let visible = painter.view().visible().2;
@@ -584,13 +585,13 @@ pub fn draw_night(
     }
     stage.stone();
     stage.cart(&show.cart(show.beat(), show.story()));
-    // Название и кнопка видны, но не светятся.
+    // Название видно, но не светится. Светится одна кнопка: она начинает новый день.
     stage.painter.set_shade(rgba(168.0, 176.0, 222.0, 1.0));
     stage.name();
-    if cast.homes.iter().all(Option::is_some) {
-        stage.button(false);
-    }
     stage.painter.set_shade(colors::WHITE);
+    if cast.homes.iter().all(Option::is_some) {
+        stage.button(pressed);
+    }
 }
 
 struct Stage<'a> {

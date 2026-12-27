@@ -791,7 +791,11 @@ impl Shell {
     /// Ход заставки. Время настоящее, не обрезанное: иначе движения отстанут от музыки.
     fn title_tick(&mut self, seconds: f64) {
         if let Some(t) = &mut self.title {
-            t.set_night(self.game.asleep());
+            // Кнопкой ночь кончилась, но пока занавес закрывается, на экране ещё ночь.
+            let asleep = self.game.asleep();
+            if asleep || matches!(self.curtain, Curtain::Open) {
+                t.set_night(asleep);
+            }
             let ready = title::cast(&self.town).ready();
             if let Some(at) = t.tick(seconds, ready, true, &mut self.sounds) {
                 self.journal.line(&song_line(at));

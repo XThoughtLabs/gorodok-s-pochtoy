@@ -32,7 +32,7 @@ pub const ALBUM: TargetId = TargetId(6);
 pub const ALBUM_BACK: TargetId = TargetId(7);
 pub const ALBUM_GIFTS: TargetId = TargetId(8);
 const ALBUM_STAMPS: u32 = 50;
-/// Весь экран: ночью на любое нажатие отвечает сверчок.
+/// Весь экран: ночью на нажатие мимо кнопки отвечает сверчок.
 pub const NIGHT: TargetId = TargetId(5);
 pub const POST: TargetId = TargetId(10);
 pub const FOUNTAIN: TargetId = TargetId(11);
@@ -160,6 +160,13 @@ pub fn album_targets() -> Vec<Target> {
 
 pub fn night_targets() -> Vec<Target> {
     vec![rect(NIGHT, 0, 0, CANVAS_W, CANVAS_H)]
+}
+
+/// Ночная заставка: кнопка «играть» начинает новый день, всё остальное спит.
+pub fn night_title_targets() -> Vec<Target> {
+    let mut all = title_targets();
+    all.extend(night_targets());
+    all
 }
 
 /// Кнопка «Иди в угут»: на том же месте, где во время дороги висит крупный конверт.

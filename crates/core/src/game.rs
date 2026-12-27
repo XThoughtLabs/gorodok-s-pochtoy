@@ -401,7 +401,7 @@ impl Game {
             return Vec::new();
         }
         match self.scene {
-            Scene::Title if self.asleep() => town::night_targets(),
+            Scene::Title if self.asleep() => town::night_title_targets(),
             Scene::Title => town::title_targets(),
             Scene::Square => {
                 let mut all = Vec::new();
@@ -795,7 +795,8 @@ impl Game {
     /// Куда ведёт кнопка «играть»: в прерванное задание, а если его нет или пришёл новый
     /// день, то на площадь.
     fn start_scene(&mut self) -> Scene {
-        if self.life.is_new_date(self.today) {
+        // Ночью кнопка будит городок, не дожидаясь завтрашней даты.
+        if self.asleep() || self.life.is_new_date(self.today) {
             self.life.morning(self.today);
         }
         match self.life.day.task {
