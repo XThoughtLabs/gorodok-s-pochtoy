@@ -1433,6 +1433,14 @@ mod asset_tests {
             Some(env!("CARGO_PKG_NAME"))
         );
     }
+
+    /// Компилятор Java в образе сборки читает файл как ASCII: русская буква даже в
+    /// пояснении останавливает сборку APK.
+    #[test]
+    fn java_insert_has_only_ascii() {
+        let java = root().join("crates/kit/java/MainActivityInject.java");
+        assert!(std::fs::read_to_string(java).unwrap().is_ascii());
+    }
 }
 
 #[cfg(test)]
