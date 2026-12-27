@@ -429,6 +429,9 @@ impl Shell {
         self.room = None;
         self.title = None;
         self.sounds.remove(content::MUSIC_INTRO);
+        if !matches!(scene, Scene::House(_) | Scene::Arcade(_)) {
+            self.stage.clear();
+        }
         let (mut keep, result) = match scene {
             Scene::Title => (
                 [content::MUSIC_TITLE, content::MUSIC_LULLABY]
@@ -441,7 +444,6 @@ impl Shell {
                 }),
             ),
             Scene::Square => {
-                self.stage.clear();
                 let mut music = vec![
                     content::MUSIC_SQUARE.to_string(),
                     content::AIR_SQUARE.to_string(),
@@ -467,14 +469,8 @@ impl Shell {
                     art::load_room(&self.manifest, r).await.map(Some),
                 )
             }
-            Scene::Album => {
-                self.stage.clear();
-                (vec![content::MUSIC_ALBUM.to_string()], Ok(None))
-            }
-            Scene::Evening => {
-                self.stage.clear();
-                (vec![content::MUSIC_LULLABY.to_string()], Ok(None))
-            }
+            Scene::Album => (vec![content::MUSIC_ALBUM.to_string()], Ok(None)),
+            Scene::Evening => (vec![content::MUSIC_LULLABY.to_string()], Ok(None)),
             Scene::Arcade(p) => (
                 band::codes(p).to_vec(),
                 self.stage.load_arcade(p).await.map(|()| None),

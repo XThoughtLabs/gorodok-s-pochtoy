@@ -79,7 +79,6 @@ pub enum Faza {
 /// Ход игры, общий для всех видов.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hod {
-    pub stupen: u8,
     /// Который кон идёт, с нуля.
     pub kon: u8,
     pub konov: u8,
@@ -260,7 +259,6 @@ impl Mini {
         Mini {
             igra,
             hod: Hod {
-                stupen: 1,
                 kon: 0,
                 konov,
                 faza: Faza::NeNachata,
@@ -361,14 +359,27 @@ pub fn volna(vremya: u32, period: u32, razmah: i32) -> i32 {
     (znak * vysota) as i32
 }
 
+impl Mini {
+    /// В этой игре пальцем трут или ведут, а не нажимают.
+    fn vedut_palets(&self) -> bool {
+        matches!(self.pole, Pole::Protri(_) | Pole::Dorozhka(_))
+    }
+
+    /// Ждёт ли игра ребёнка. В «поймай» ждёт, даже пока ловить нечего: иначе тишина
+    /// начиналась бы заново с каждым листком и помощь опаздывала.
+    pub fn zhdyot(&self) -> bool {
+        self.hod.idyot() && (matches!(self.pole, Pole::Poymay(_)) || self.hint().is_some())
+    }
+}
+
 impl Game for Mini {
     type View = Mini;
 
-    fn start(&mut self, stupen: u8, _chisla: &str, rng: &mut dyn Rng) -> Vec<Event> {
+    /// Ступень тут не нужна: трудность растёт от кона к кону.
+    fn start(&mut self, _stupen: u8, _chisla: &str, rng: &mut dyn Rng) -> Vec<Event> {
         *self = Mini::new(self.igra);
         let (muzyka, uroven) = Muzyka::nachat(u32::from(self.hod.konov));
         self.hod.muzyka = muzyka;
-        self.hod.stupen = stupen.clamp(1, 3);
         self.hod.faza = Faza::Vstuplenie(VSTUPLENIE);
         let mut sobytiya = vec![Event::new(EV_START), uroven];
         sobytiya.extend(self.hod(rng, |p, s| p.razdat(s)));
@@ -403,10 +414,13 @@ impl Game for Mini {
     }
 
     fn targets(&self) -> Vec<Target> {
-        if !self.hod.idyot() {
-            return Vec::new();
+        match self.hod.faza {
+            Faza::Idyot => self.pole.pravila().tseli(&self.hod),
+            // Палец ложится и раньше, чем игра начнёт слушать, и остаётся лежать между
+            // конами. Поле его принимает, иначе он ничего не вёл бы, пока его не поднимут.
+            Faza::Vstuplenie(_) | Faza::Radost(_) if self.vedut_palets() => vec![polyana()],
+            _ => Vec::new(),
         }
-        self.pole.pravila().tseli(&self.hod)
     }
 
     fn hint(&self) -> Option<TargetId> {

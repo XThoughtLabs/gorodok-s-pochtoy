@@ -1679,6 +1679,21 @@ fn arcade_that_did_not_open_leads_to_the_square_and_keeps_the_reward() {
 }
 
 #[test]
+fn shelf_does_not_wait_in_the_next_house_when_the_way_back_failed() {
+    let r = Resident::Kot;
+    let mut s = second_circle(r);
+    s.tap(town::TICKET);
+    s.fail_scene = Some(Scene::House(r));
+    s.tap(arcade::BACK);
+    assert_eq!(s.game.scene(), Scene::Square);
+    s.fail_scene = None;
+    s.visit(Resident::Enot);
+    assert!(!s.game.shelf(), "сначала задание");
+    s.solve(0);
+    assert!(s.game.shelf());
+}
+
+#[test]
 fn last_count_is_finished_before_the_last_words() {
     let mut s = invited(Resident::Belka);
     s.tap(town::TICKET);
@@ -2818,6 +2833,11 @@ fn reset_of_the_day_keeps_stamps_and_reset_of_the_game_keeps_nothing() {
     snapshot.life.day.games = 2;
     snapshot.life.keep.stamps[1] = 4;
     snapshot.life.settings.music = 1;
+    let circles = &mut snapshot.life.keep.circles;
+    for r in Resident::ALL {
+        circles.pass(r, 1);
+    }
+    assert_eq!(circles.new_game(Resident::Kot), None, "сегодня уже играли");
     for act in [Parent::ResetDay, Parent::ResetGame] {
         let mut s = Shell::new(Some(snapshot.clone()));
         s.send(Input::Today(5));
@@ -2834,6 +2854,8 @@ fn reset_of_the_day_keeps_stamps_and_reset_of_the_game_keeps_nothing() {
         assert_eq!(life.keep.stamps[1], if day { 4 } else { 0 });
         assert_eq!(life.settings.music, if day { 1 } else { LOUDEST });
         assert_eq!(life.keep.first_day_over, day);
+        let new = life.keep.circles.new_game(Resident::Kot);
+        assert_eq!(new, Some(if day { 2 } else { 1 }), "новый день, новая игра");
         // День заново начинается, как любое утро, с шалости. Самый первый без неё.
         assert_eq!(life.day.prank.is_some(), day);
         let kept = s.saved.last().unwrap();

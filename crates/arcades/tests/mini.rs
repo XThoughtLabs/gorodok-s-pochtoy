@@ -199,7 +199,7 @@ fn bez_rebyonka_igra_zhdyot() {
         }
         assert!(r.idyot(), "{}", igra.kod);
         assert_eq!(r.skolko(EV_MIMO) + r.skolko(EV_KON), 0, "{}", igra.kod);
-        assert!(r.igra.hint().is_some() || igra.kod.contains("listochki") || igra.kod.contains("puzyri"));
+        assert!(r.igra.zhdyot(), "{}", igra.kod);
     }
 }
 

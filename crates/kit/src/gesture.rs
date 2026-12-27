@@ -145,11 +145,13 @@ impl Gestures {
     ) -> Outcome {
         // Тот же указатель не может лечь дважды: значит, его подъём потерялся (мышь
         // отпустили за окном). Прежний жест снимается, это нажатие считается новым.
-        // Так же уступает место палец, который лежит на фоне.
-        let on_ground = |o: &Owner| self.point_target == Some(o.target.id);
+        // Так же уступает место палец, который лежит на фоне, но не ладони мимо всех целей:
+        // она легла на край и не должна обрывать того, кто рисует.
+        let target = targets.iter().find(|t| t.shape.contains(x, y, 0.0));
+        let gives_way = |o: &Owner| target.is_some() && self.point_target == Some(o.target.id);
         let mut busy = false;
         let stale = match self.owner {
-            Some(o) if same_hand(o.pointer, pointer) || on_ground(&o) => {
+            Some(o) if same_hand(o.pointer, pointer) || gives_way(&o) => {
                 self.owner = None;
                 Outcome::Cancelled(o.target.id)
             }
@@ -159,10 +161,11 @@ impl Gestures {
             }
             None => Outcome::None,
         };
-        let Some(&t) = targets.iter().find(|t| t.shape.contains(x, y, 0.0)) else {
+        let Some(&t) = target else {
             return stale;
         };
-        if self.debounced(&t, step) {
+        // На фоне каждый палец новый: короткие мазки по стеклу идут один за другим.
+        if self.point_target != Some(t.id) && self.debounced(&t, step) {
             return stale;
         }
         match t.trigger {
@@ -352,6 +355,13 @@ mod tests {
         }
         // Подъём ладони ничего не делает.
         assert_eq!(g.release(0, 120.0, 600.0, &ts, 900), Outcome::None);
+        // Короткие мазки один за другим принимаются все.
+        for step in [901, 904, 907] {
+            let down = g.press(1, 960.0, 900.0, &ts, step);
+            assert_eq!(down, Outcome::Feedback(GROUND));
+            let up = g.release(1, 970.0, 900.0, &ts, step + 2);
+            assert_eq!(up, Outcome::Fired(GROUND));
+        }
     }
 
     /// Правую кнопку отпустили за окном: следующее нажатие левой работает.

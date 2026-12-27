@@ -1023,6 +1023,8 @@ impl Game {
         self.arcade = None;
         self.ticket = false;
         self.ticket_reminders = 0;
+        // К полке возвращаются только прямо из игры: дом мог не открыться, а день смениться.
+        self.back_to_shelf &= matches!(self.scene, Scene::House(_));
         match self.scene {
             Scene::Title => {}
             Scene::Square => {

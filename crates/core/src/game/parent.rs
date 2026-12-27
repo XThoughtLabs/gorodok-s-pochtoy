@@ -39,6 +39,7 @@ impl Game {
             }
             Parent::ResetDay => {
                 self.life.start_day(self.today);
+                self.life.keep.circles.morning();
                 self.wipe = true;
                 self.new_day(out);
             }

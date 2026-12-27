@@ -122,7 +122,8 @@ impl Circles {
         known && (self.open_all || self.slot(r, number) != Slot::Locked)
     }
 
-    /// Ступень трудности с нуля: растёт с каждым прохождением этой же игры.
+    /// Ступень трудности с нуля: растёт с каждым прохождением этой же игры. Слушаются её
+    /// только первые игры: в новых трудность растёт от кона к кону и от круга к кругу.
     pub fn step(&self, r: Resident, number: u8) -> u8 {
         let i = usize::from(number.clamp(1, GAMES) - 1);
         self.times[r.index()][i].min(2)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Проба мини-игр</title>
-<meta name="claude:search" content="Проба тридцати шести детских мини-игр из «Городка с почтой»: у енота, белки, ежа, кота, дракончика и ленивца по шесть игр. Протереть окно, поймать листочки, найти пару, собрать картинку, сосчитать, повторить мелодию, провести улитку домой и другие. Играют мышью или пальцем, герои говорят, у каждой игры своя музыка, есть три ступени трудности.">
+<meta name="claude:search" content="Проба тридцати шести детских мини-игр из «Городка с почтой»: у енота, белки, ежа, кота, дракончика и ленивца по шесть игр. Протереть окно, поймать листочки, найти пару, собрать картинку, сосчитать, повторить мелодию, провести улитку домой и другие. Играют мышью или пальцем, герои говорят, у каждой игры своя музыка. У первых шести есть три ступени трудности.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none}
@@ -25,7 +25,10 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none;touch-a
     o.style.display = 'grid';
   };
   addEventListener('error', e => pokazat(e.message));
-  addEventListener('unhandledrejection', e => pokazat(String(e.reason)));
+  // Звук, который браузер не понял, игре не мешает: она идёт без него.
+  addEventListener('unhandledrejection', e => {
+    if (e.reason?.name !== 'EncodingError') pokazat(String(e.reason));
+  });
 
   // Звук смолкает, когда страницу свернули, и возвращается вместе с ней.
   const zvuki = [], Nastoyashchiy = window.AudioContext || window.webkitAudioContext;
@@ -42,7 +45,6 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none;touch-a
 {
   // Движок просит каждый файл отдельно, а лежат они пачками: адрес и файл строкой data:.
   // Пачку скачиваем при первом файле из неё. Музыку держим только последней игры.
-  const spisok = fetch('paki.json').then(r => r.json()), paki = new Map();
   const skachat = async imya => {
     for (let raz = 0; ; raz++) {
       try {
@@ -53,6 +55,7 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none;touch-a
       await new Promise(g => setTimeout(g, 1000 * (raz + 1)));
     }
   };
+  const spisok = skachat('paki'), paki = new Map();
   const vzyat = async adres => {
     const imya = (await spisok)[adres];
     if (!paki.has(imya)) {

@@ -359,6 +359,7 @@ mod tests {
     use contract::rng::Xorshift32;
     use contract::{Shape, STEPS_PER_SECOND};
     use gorodok_core::{arcade, town};
+    use kit::gesture::Gestures;
 
     /// Проходит игру и собирает всё, что она рисует.
     fn asked_by(p: Play, seed: u32) -> Wanted {
@@ -444,6 +445,42 @@ mod tests {
             assert!(lost.is_empty(), "{r:?}: {lost:?}");
             assert_eq!(poses.len(), (r == Resident::Drakonchik) as usize, "{r:?}");
         }
+    }
+
+    /// Палец лёг раньше, чем игра начала слушать, и ни разу не поднялся, а на край экрана
+    /// то и дело ложится рука, которая держит планшет.
+    #[test]
+    fn finger_that_is_never_lifted_plays_to_the_end() {
+        let mut games = 0;
+        for p in Play::all() {
+            let (mut a, _) = Arcade::new(p, 0, 3, false);
+            let Some(ground) = a.targets().into_iter().find(|t| t.id == town::GROUND) else {
+                continue;
+            };
+            games += 1;
+            let mut hands = Gestures::new();
+            hands.set_point_target(Some(ground.id));
+            let mut at = (960, 540);
+            hands.press(1, 960.0, 540.0, &a.targets(), 0);
+            let (mut robot, mut rng) = (Robot::novyy(false), Xorshift32::new(3));
+            for step in 1.. {
+                let Rules::Mini(m) = a.rules() else {
+                    unreachable!()
+                };
+                at = robot.hod(m, &mut rng).palets.unwrap_or(at);
+                if a.praise().is_none() {
+                    hands.press(2, 150.0, 800.0, &a.targets(), step);
+                    assert_eq!(hands.holder(), Some(1), "{p:?}");
+                }
+                a.finger(Some(at));
+                a.step();
+                if a.over() {
+                    break;
+                }
+                assert!(step < 60 * 60 * 5, "{p:?} не кончается");
+            }
+        }
+        assert_eq!(games, 6);
     }
 
     #[test]

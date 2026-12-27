@@ -33,6 +33,8 @@ pub const PRAISE_AT_MOST: u32 = 8 * STEPS_PER_SECOND;
 
 /// Когда новую игру уже несколько раз бросали или в ней ошиблись, рука не ждёт долго.
 const QUIET_FOR_HAND: u32 = STEPS_PER_SECOND;
+/// Палец, который сдвинулся не дальше, просто лежит: так и держат планшет.
+const RESTS: i32 = 40;
 
 /// Файл первой аркады жителя из `assets/arcades`.
 macro_rules! file {
@@ -167,6 +169,8 @@ pub struct Arcade {
     pub hand: bool,
     /// Где сейчас палец на экране.
     finger: Option<(i32, i32)>,
+    /// Где палец был, когда заметно сдвинулся в последний раз.
+    finger_led: Option<(i32, i32)>,
     /// Шаги с тех пор, как аркада пройдена.
     ended: Option<u32>,
 }
@@ -197,6 +201,7 @@ impl Arcade {
             hinted: false,
             hand: false,
             finger: None,
+            finger_led: None,
             ended: None,
         };
         (arcade, events)
@@ -242,10 +247,17 @@ impl Arcade {
         let mut events = Vec::new();
         if let Rules::Mini(m) = &mut self.rules {
             events = m.palets(self.finger, &mut self.rng);
-            if self.finger.is_some() || m.hint().is_none() {
+            let leads = match (self.finger, self.finger_led) {
+                (Some((x, y)), Some((x0, y0))) => (x - x0).abs().max((y - y0).abs()) > RESTS,
+                (finger, _) => finger.is_some(),
+            };
+            if leads || self.finger.is_none() {
+                self.finger_led = self.finger;
+            }
+            if leads || !m.zhdyot() {
                 // Палец ведёт, или показывает сама игра: тишиной это не считается.
                 self.quiet = 0;
-                self.hinted &= self.finger.is_none();
+                self.hinted &= !leads;
             }
         }
         events.extend(each!(&mut self.rules, g => g.step(&mut self.rng)));
@@ -510,6 +522,24 @@ mod tests {
             a.step();
         }
         assert!(a.hint_begins(), "долгая тишина: подсказка со словами");
+    }
+
+    /// В «поймай» сначала нечего ловить, а планшет держат, и палец лежит на экране.
+    #[test]
+    fn help_comes_in_time_even_when_a_finger_rests_on_the_screen() {
+        for p in Play::all().filter(|p| p.mini().is_some()) {
+            for finger in [None, Some((960, 900))] {
+                let mut a = Arcade::new(p, 0, 3, false).0;
+                let mut steps = 0;
+                while !a.hint_begins() {
+                    a.finger(finger);
+                    a.step();
+                    steps += 1;
+                    assert!(steps < 14 * STEPS_PER_SECOND, "{p:?} {finger:?} молчит");
+                }
+                assert!(steps >= QUIET);
+            }
+        }
     }
 
     #[test]
