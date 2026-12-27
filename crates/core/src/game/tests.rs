@@ -1319,6 +1319,14 @@ fn new_date_closes_the_day_everywhere() {
     s.log.clear();
     s.house(to);
     assert!(s.moving.is_none());
+    // Площадь открывается заново: оболочка успевает загрузить картинки шалуна.
+    assert!(s.log.iter().any(|c| matches!(
+        c,
+        Command::OpenScene {
+            scene: Scene::Square,
+            ..
+        }
+    )));
     assert_eq!(s.game.life().day.date, Some(101));
     assert_eq!(s.game.life().day.phase, Phase::Choosing);
     assert!(s.lines()[0].starts_with("golub-utro"));
@@ -2044,6 +2052,29 @@ fn very_first_morning_is_quiet_and_unseen_prank_waits_for_its_turn() {
     assert!(!life.day.letters.contains(&who));
 }
 
+#[test]
+fn unfinished_prank_gives_way_to_the_next_one_after_a_game() {
+    let mut s = mischief(Resident::Enot);
+    until(&mut s, Some(State::Waits));
+    while s.speaking.is_some() {
+        s.hush();
+    }
+    s.talking = false;
+    // Зашёл в гости и вышел: Енот всё ещё ждёт.
+    s.visit(Resident::Yozh);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.prank().map(Prank::who), Some(Resident::Enot));
+    s.visit(Resident::Yozh);
+    s.solve(0);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.scene(), Scene::Square);
+    s.steps(2);
+    let next = s.game.prank().map(Prank::who);
+    assert!(next.is_some() && next != Some(Resident::Enot), "{next:?}");
+    assert_eq!(state(&s), Some(State::Comes));
+    assert_eq!(s.game.life().day.pranksters.len(), 2);
+}
+
 /// Сохранения версий 1.0–1.2: там вместо списка было «сегодня уже шалили».
 #[test]
 fn save_with_one_prank_a_day_is_still_read() {
@@ -2314,6 +2345,36 @@ fn gift_is_wrapped_only_until_the_pigeon_shows_it() {
     assert_eq!(s.game.wrapped(), None);
 }
 
+#[test]
+fn corner_button_and_a_letter_do_not_steal_the_gift() {
+    for button in [true, false] {
+        let mut snapshot = free_play();
+        snapshot.life.keep.gifts[Resident::Kot.index()] = 1;
+        snapshot.life.day.date = Some(5);
+        snapshot.life.day.letters = vec![Resident::Belka];
+        snapshot.life.day.reward = Some(Reward {
+            who: Resident::Kot,
+            letter: true,
+            gift: true,
+            next: Phase::Choosing,
+        });
+        let mut s = Shell::with_voice(Some(snapshot));
+        s.send(Input::Today(5));
+        s.tap(town::PLAY);
+        assert!(s.lines().last().unwrap().starts_with("golub-marka"));
+        s.tap(if button {
+            town::CORNER
+        } else {
+            town::letter_target(Resident::Belka)
+        });
+        while s.speaking.is_some() {
+            s.hush();
+        }
+        assert!(s.log.contains(&Command::React(Actor::Gift(Resident::Kot))));
+        assert_eq!(s.game.wrapped(), None);
+    }
+}
+
 /// Взрослый: пауза, настройка, возврат. Сбросы приходят уже после возврата.
 fn adult(s: &mut Shell, act: Parent) {
     s.send(Input::Pause);
@@ -2464,6 +2525,8 @@ fn reset_of_the_day_keeps_stamps_and_reset_of_the_game_keeps_nothing() {
         assert_eq!(life.keep.stamps[1], if day { 4 } else { 0 });
         assert_eq!(life.settings.music, if day { 1 } else { LOUDEST });
         assert_eq!(life.keep.first_day_over, day);
+        // День заново начинается, как любое утро, с шалости. Самый первый без неё.
+        assert_eq!(life.day.prank.is_some(), day);
         let kept = s.saved.last().unwrap();
         assert_eq!(kept.life.keep.stamps, life.keep.stamps);
         s.log.clear();

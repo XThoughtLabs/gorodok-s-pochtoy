@@ -76,10 +76,7 @@ impl Game {
         if !self.life.is_new_date(self.today) {
             return false;
         }
-        self.life.morning(self.today);
-        out.push(self.music());
-        self.good_morning(out);
-        self.save(out);
+        self.open(Scene::Square, out);
         true
     }
 

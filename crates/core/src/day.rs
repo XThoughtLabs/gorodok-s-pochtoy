@@ -374,6 +374,9 @@ impl Life {
         if task.who == Resident::Yozh {
             self.keep.repairs = self.keep.repairs.wrapping_add(1);
         }
+        // Начатую шалость её хозяин исправил сам, пока ребёнок играл: дальше очередь другого.
+        let last = self.keep.last_prank;
+        self.day.prank.take_if(|r| last == Some(*r));
         let mut gift = false;
         if task.letter {
             self.day.letters.retain(|r| *r != task.who);
@@ -405,8 +408,8 @@ impl Life {
         Some(reward)
     }
 
-    /// Кто шалит следующим: утром и после каждой игры, кроме последней. Прежняя шалость,
-    /// если до неё ещё не дошло, остаётся. Шалит тот, кому сейчас нет письма, кто сегодня
+    /// Кто шалит следующим: утром и после каждой игры, кроме последней. Если до прежней
+    /// шалости ещё не дошло, она остаётся. Шалит тот, кому сейчас нет письма, кто сегодня
     /// ещё не шалил и кто не был последним вчера.
     fn draw_prank(&mut self) {
         if self.day.prank.is_some() {

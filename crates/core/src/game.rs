@@ -563,12 +563,9 @@ impl Game {
                 }
                 if was && self.life.is_new_date(self.today) {
                     // Вернулись уже на другой день: прежний закрыт, начатое в нём отменено.
-                    match self.scene {
-                        Scene::Title => {}
-                        _ => {
-                            self.life.morning(self.today);
-                            self.open(Scene::Square, &mut out);
-                        }
+                    if self.scene != Scene::Title {
+                        self.life.morning(self.today);
+                        self.open(Scene::Square, &mut out);
                     }
                 }
             }
@@ -856,6 +853,12 @@ impl Game {
         if let Some(m) = self.moving.take() {
             self.cart = m.goal;
             out.push(Command::Cancel(m.op));
+        }
+        // Новый день начинается до загрузки площади: тогда готовы и картинки того, кто с утра
+        // шалит. Неоткрытую награду площадь сначала покажет сама.
+        let rewarded = self.life.day.reward.is_some();
+        if scene == Scene::Square && !rewarded && self.life.is_new_date(self.today) {
+            self.life.morning(self.today);
         }
         self.prank_waits(out);
         out.extend(self.speech.clear().map(Command::Cancel));

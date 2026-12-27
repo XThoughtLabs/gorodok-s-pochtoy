@@ -34,6 +34,11 @@ impl Talk {
     fn role(&self) -> Role {
         self.lines.first().map_or(Role::Feedback, |l| l.role)
     }
+
+    /// Вместе с этими словами на площади появится награда: без них её не увидят.
+    fn shows_reward(&self) -> bool {
+        matches!(self.cue, Some(Cue::Stamp(_) | Cue::Gift(_)))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,11 +62,12 @@ impl Speech {
             Some(Role::Instruction) => new != Role::Feedback,
             Some(Role::Mandatory) | None => false,
         };
-        // Прежний отзыв ждать больше не будет: ребёнок не слушает пять похвал подряд.
+        // Прежний отзыв ждать больше не будет: ребёнок не слушает пять похвал подряд. Но
+        // награду он увидит всё равно.
         self.queue.retain(|t| match t.role() {
             Role::Mandatory => true,
             Role::Instruction => new == Role::Feedback,
-            Role::Feedback => false,
+            Role::Feedback => t.shows_reward(),
         });
         self.queue.push(talk);
         // Обязательная идёт первой, остальные по порядку.
@@ -131,15 +137,17 @@ impl Speech {
             .is_some_and(|(_, t)| t.lines.iter().any(|l| l.who == who))
     }
 
-    /// Пауза: отзывы больше не нужны, прерванная просьба прозвучит заново. Возвращает
-    /// оборванную операцию.
+    /// Пауза: отзывы больше не нужны, прерванная просьба прозвучит заново, а награда, до
+    /// которой не дошло, ещё покажется. Возвращает оборванную операцию.
     pub fn pause(&mut self) -> Option<Op> {
-        let cut = self.now.take().map(|(op, talk)| {
-            self.queue.insert(0, talk);
+        self.queue
+            .retain(|t| t.role() != Role::Feedback || t.shows_reward());
+        self.now.take().map(|(op, talk)| {
+            if talk.role() != Role::Feedback {
+                self.queue.insert(0, talk);
+            }
             op
-        });
-        self.queue.retain(|t| t.role() != Role::Feedback);
-        cut
+        })
     }
 
     /// Ребёнок занялся другим: обязательная пара прозвучит заново, когда он вернётся.
@@ -264,6 +272,30 @@ mod tests {
         now(&mut s, 3);
         s.pause();
         assert!(s.quiet());
+    }
+
+    #[test]
+    fn reward_that_waits_is_shown_whatever_comes_first() {
+        for new in [PRAISE_2, ASK, MUST] {
+            let mut s = Speech::default();
+            s.say(talk(PRAISE));
+            now(&mut s, 1);
+            s.then(Talk {
+                cue: Some(Cue::Gift(Resident::Kot)),
+                ..talk("golub-podarok-1")
+            });
+            s.pause();
+            s.say(talk(new));
+            let mut said = Vec::new();
+            for n in 2..5 {
+                said.extend(now(&mut s, n));
+                s.finished(op(n));
+            }
+            said.sort();
+            let mut want = [new, "golub-podarok-1"];
+            want.sort();
+            assert_eq!(said, want);
+        }
     }
 
     #[test]

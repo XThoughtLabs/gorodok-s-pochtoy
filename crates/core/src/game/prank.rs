@@ -187,7 +187,9 @@ impl Game {
         } else if let Some(next) = self.prank.as_ref().and_then(Prank::scolded) {
             self.prank_goes(next, out);
         } else {
+            // Кто вот-вот выйдет шалить, тоже молчит: обещать ему рано.
             let away = self.prank.as_ref().map(Prank::who);
+            let away = away.or(self.life.prank_due());
             let who = town::nearest_house(self.cart.at, away).code();
             let codes = ["golub-idi-v-ugut-1".to_string(), format!("{who}-ne-budu")];
             self.say_in_turn(&codes, out);
