@@ -15,6 +15,10 @@ pub enum Parent {
     ResetDay,
     /// Стереть всё.
     ResetGame,
+    /// Засчитать нынешний круг мини-игр и открыть следующий.
+    NextCircle,
+    /// Открыты ли все мини-игры сразу.
+    AllGames(bool),
 }
 
 impl Game {
@@ -38,6 +42,8 @@ impl Game {
                 self.wipe = true;
                 self.new_day(out);
             }
+            Parent::NextCircle => self.life.keep.circles.open_next(),
+            Parent::AllGames(open) => self.life.keep.circles.open_all = open,
             Parent::ResetGame => {
                 let seed = self.life.keep.rng;
                 self.life = Life::default().tidy(seed);

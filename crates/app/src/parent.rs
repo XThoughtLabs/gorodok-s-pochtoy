@@ -28,6 +28,10 @@ pub enum Button {
     Quit,
     ResetDay,
     ResetGame,
+    /// Засчитать круг мини-игр и открыть следующий.
+    NextCircle,
+    /// Открыть все мини-игры сразу.
+    AllGames,
     /// Проверять ли обновления самой.
     Auto,
     /// Проверить или поставить новую версию.
@@ -100,6 +104,10 @@ pub struct Parent {
     pub asleep: bool,
     /// Игра умеет обновляться: в настройках есть строка об этом.
     pub updates: bool,
+    /// Какой круг мини-игр откроет кнопка; `None`, если открыты все.
+    pub next_circle: Option<u8>,
+    /// Открыты ли все мини-игры сразу.
+    pub all_games: bool,
 }
 
 type Area = (f32, f32, f32, f32);
@@ -118,6 +126,7 @@ pub struct Rows {
     pub pitch: f32,
     pub height: f32,
     pub wake: f32,
+    pub games: f32,
     pub reset: f32,
     pub hint: f32,
     pub status: f32,
@@ -125,29 +134,31 @@ pub struct Rows {
 }
 
 const ROOMY: Rows = Rows {
-    title: 126.0,
-    letters: 180.0,
-    voice: 292.0,
-    pitch: 112.0,
-    height: 92.0,
-    wake: 640.0,
-    reset: 752.0,
-    hint: 882.0,
+    title: 116.0,
+    letters: 156.0,
+    voice: 252.0,
+    pitch: 96.0,
+    height: 82.0,
+    wake: 540.0,
+    games: 636.0,
+    reset: 732.0,
+    hint: 862.0,
     status: 0.0,
     renew: 0.0,
 };
 
 const TIGHT: Rows = Rows {
-    title: 112.0,
-    letters: 146.0,
-    voice: 240.0,
-    pitch: 94.0,
-    height: 80.0,
-    wake: 526.0,
-    reset: 620.0,
-    hint: 734.0,
-    status: 786.0,
-    renew: 804.0,
+    title: 104.0,
+    letters: 130.0,
+    voice: 215.0,
+    pitch: 85.0,
+    height: 74.0,
+    wake: 470.0,
+    games: 555.0,
+    reset: 640.0,
+    hint: 747.0,
+    status: 794.0,
+    renew: 812.0,
 };
 
 impl Rows {
@@ -176,6 +187,8 @@ impl Parent {
             rng: Xorshift32::new(seed),
             asleep: false,
             updates: false,
+            next_circle: None,
+            all_games: false,
         }
     }
 
@@ -202,6 +215,8 @@ impl Parent {
             Button::More(c) => (1400.0, r.channel(c), 110.0, h),
             Button::Wake => (LEFT, r.wake, WIDE, h),
             Button::Quit => (RIGHT, r.wake, WIDE, h),
+            Button::NextCircle => (LEFT, r.games, WIDE, h),
+            Button::AllGames => (RIGHT, r.games, WIDE, h),
             Button::ResetDay => (LEFT, r.reset, WIDE, h),
             Button::ResetGame => (RIGHT, r.reset, WIDE, h),
             Button::Auto => (LEFT, r.renew, WIDE, h),
@@ -238,6 +253,8 @@ impl Parent {
                 all.extend([
                     Button::Wake,
                     Button::Quit,
+                    Button::NextCircle,
+                    Button::AllGames,
                     Button::ResetDay,
                     Button::ResetGame,
                     Button::Close,
@@ -322,10 +339,11 @@ impl Parent {
             Button::Wake => self.asleep.then(|| self.close(Some(Act::Wake))),
             Button::Close => Some(self.close(None)),
             Button::Quit => Some(Decision::Quit),
+            Button::AllGames => Some(Decision::Set(Act::AllGames(!self.all_games))),
             Button::Auto => Some(Decision::Auto),
             Button::Renew => Some(Decision::Renew),
             // Эти только удерживают.
-            Button::Gear | Button::ResetDay | Button::ResetGame => None,
+            Button::Gear | Button::NextCircle | Button::ResetDay | Button::ResetGame => None,
         }
     }
 
@@ -362,6 +380,8 @@ impl Parent {
             *held = if calm { *held + seconds } else { 0.0 };
             if hold(b).is_some_and(|all| *held >= all) {
                 match b {
+                    Button::NextCircle if self.next_circle.is_none() => self.held = None,
+                    Button::NextCircle => self.ask(Goal::Reset(Act::NextCircle)),
                     Button::ResetDay => self.ask(Goal::Reset(Act::ResetDay)),
                     Button::ResetGame => self.ask(Goal::Reset(Act::ResetGame)),
                     _ => {
@@ -386,7 +406,7 @@ impl Parent {
 fn hold(b: Button) -> Option<f32> {
     match b {
         Button::Gear => Some(GEAR_HOLD),
-        Button::ResetDay | Button::ResetGame => Some(RESET_HOLD),
+        Button::NextCircle | Button::ResetDay | Button::ResetGame => Some(RESET_HOLD),
         _ => None,
     }
 }
@@ -501,8 +521,10 @@ mod tests {
         for (b, act) in [
             (Button::ResetDay, Act::ResetDay),
             (Button::ResetGame, Act::ResetGame),
+            (Button::NextCircle, Act::NextCircle),
         ] {
             let mut p = opened();
+            p.next_circle = Some(2);
             assert_eq!(press(&mut p, b, 4.8), []);
             assert!(p.puzzle().is_none());
             assert_eq!(press(&mut p, b, 5.1), []);
@@ -528,10 +550,26 @@ mod tests {
             let mut all = vec![p.tick(held, true)];
             all.push(p.up(id, at, SCREEN, &Settings::default()).0);
             for d in all.into_iter().flatten() {
-                let reset = matches!(d, Decision::Resume(Some(Act::ResetDay | Act::ResetGame)));
+                let reset = matches!(
+                    d,
+                    Decision::Resume(Some(Act::ResetDay | Act::ResetGame | Act::NextCircle))
+                );
                 assert!(!reset, "сброс от случайных касаний");
             }
         }
+    }
+
+    #[test]
+    fn games_are_opened_all_at_once_and_back_and_circles_have_an_end() {
+        let mut p = opened();
+        let all = |open| Decision::Set(Act::AllGames(open));
+        assert_eq!(press(&mut p, Button::AllGames, 0.1), [all(true)]);
+        p.all_games = true;
+        assert_eq!(press(&mut p, Button::AllGames, 0.1), [all(false)]);
+        // Открывать больше нечего.
+        assert_eq!(p.next_circle, None);
+        assert_eq!(press(&mut p, Button::NextCircle, 5.1), []);
+        assert!(p.is_open() && p.puzzle().is_none());
     }
 
     #[test]

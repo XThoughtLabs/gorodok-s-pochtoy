@@ -162,6 +162,8 @@ pub const LETTER_OPENED: Turn = &["pismo-raskryto-1", "pismo-raskryto-2"];
 pub const DELIVERED: Turn = &["shtempel-1", "shtempel-2"];
 pub const STAMP: Turn = &["marka-chpok", "marka-chpok-2"];
 pub const GIFT: Turn = &["podarok", "podarok-2"];
+/// Праздник: круг мини-игр пройден у всех.
+pub const PARTY: Turn = &["vse-ispravleno"];
 /// Предмет взят.
 pub const TAKEN: Turn = &["predmet-vzyat-1", "predmet-vzyat-2", "predmet-vzyat-3"];
 /// Не туда: предмет катится обратно.

@@ -1,6 +1,7 @@
 //! Площадь: утро, конверты, дорога с письмом, гулянье.
 
 use super::*;
+use crate::circles::Mark;
 use crate::prank::State;
 
 /// Нажатия на одного героя подряд: кто, сколько, когда было последнее.
@@ -32,6 +33,9 @@ impl Game {
             out.push(Command::React(Actor::Sunset));
             out.push(self.music());
         }
+        if self.life.day.phase != Phase::Morning {
+            self.celebrate();
+        }
         match self.life.day.phase {
             Phase::Morning => self.good_morning(out),
             _ if first && !told => {
@@ -43,7 +47,10 @@ impl Game {
                 self.then("golub-eshchyo");
             }
             Phase::Free if told => self.then("golub-gulyaem"),
-            Phase::Evening if reward.is_some() => self.then("golub-vecher"),
+            Phase::Evening if reward.is_some() => {
+                self.lenivets_is_left();
+                self.then("golub-vecher");
+            }
             _ => {}
         }
         self.offer_more_letters(out);
@@ -63,7 +70,23 @@ impl Game {
         self.life.show_letters();
         self.envelopes_appear(out);
         self.say("golub-utro", None, out);
+        self.celebrate();
+        self.lenivets_is_left();
         self.then("golub-pisma");
+    }
+
+    /// Круг мини-игр пройден у всех, а праздника ещё не было. Он мог закончиться и вечером
+    /// у Ленивца, тогда празднуют утром.
+    fn celebrate(&mut self) {
+        if self.life.keep.circles.party_due() {
+            self.then_show("golub-krug", Cue::Party);
+        }
+    }
+
+    fn lenivets_is_left(&mut self) {
+        if self.life.keep.circles.evening_for_lenivets() {
+            self.then("golub-krug-lenivets");
+        }
     }
 
     fn envelopes_appear(&mut self, out: &mut Vec<Command>) {
@@ -99,9 +122,21 @@ impl Game {
             Phase::Choosing => self.then("golub-zhdyom-pismo"),
             Phase::Road(r) if after_start => self.then(&format!("golub-komu-{}", r.code())),
             Phase::Road(_) => self.then("golub-zhdyom-doroga"),
+            Phase::Free if self.lit_house().is_some() => self.then("golub-fonarik"),
             Phase::Free => self.then("golub-zhdyom-gulyaem"),
             Phase::Evening => self.then("golub-vecher"),
         }
+    }
+
+    /// Дом с фонариком, куда можно ехать: хозяин не шалит. В первый раз голубь просто
+    /// зовёт гулять, а показывает на фонарик, если и потом долго тихо.
+    fn lit_house(&self) -> Option<Resident> {
+        if self.next_hint <= 2 * HINT {
+            return None;
+        }
+        let away = self.prank().map(Prank::who);
+        let mut all = Resident::ALL.into_iter();
+        all.find(|r| away != Some(*r) && self.life.mark(*r) == Mark::Lantern)
     }
 
     pub(super) fn square_hint(&self) -> Option<TargetId> {
@@ -115,6 +150,7 @@ impl Game {
             Phase::Choosing if now => day.letters.first().map(|r| town::letter_target(*r)),
             Phase::Road(r) if now => Some(town::house_target(r)),
             Phase::Evening if now => Some(town::house_target(Resident::Lenivets)),
+            Phase::Free if self.pointing => self.lit_house().map(town::house_target),
             _ => None,
         }
     }

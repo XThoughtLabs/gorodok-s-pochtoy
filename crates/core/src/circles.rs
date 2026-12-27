@@ -185,6 +185,11 @@ impl Circles {
         self.party = false;
     }
 
+    /// Какой круг откроет [`Circles::open_next`]; `None`, если открыты уже все.
+    pub fn next_to_open(&self) -> Option<u8> {
+        Some(self.complete() + 2).filter(|n| *n <= GAMES)
+    }
+
     /// Приводит прочитанное к виду, который могла записать сама игра.
     pub fn tidy(&mut self) {
         let most = (self.complete() + 1).min(GAMES);

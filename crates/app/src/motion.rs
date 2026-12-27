@@ -78,6 +78,7 @@ pub fn reaction_seconds(who: Actor) -> f32 {
         Actor::Envelopes => 0.7,
         Actor::Stamp(_) => STAMP_SHOWN + STAMP_FLIGHT,
         Actor::Gift(_) => 2.2,
+        Actor::Party => PARTY,
         Actor::Thing(_) => 0.8,
         Actor::Round => 2.0,
         Actor::Ticket | Actor::CornerButton => 0.6,
@@ -86,6 +87,8 @@ pub fn reaction_seconds(who: Actor) -> f32 {
     }
 }
 
+/// Сколько длится праздник на площади.
+pub const PARTY: f32 = 6.0;
 /// Сколько конверт летит в тележку.
 pub const LETTER_FLIGHT: f32 = 0.8;
 /// Сколько марку видно крупно и сколько она потом летит.

@@ -1256,7 +1256,11 @@ async fn main() {
             let seconds = frame_seconds.min(0.05) as f32;
             shell.title_tick(frame_seconds);
             let calm = shell.calm();
-            shell.parent.asleep = shell.game.life().day.phase == Phase::Night;
+            let life = shell.game.life();
+            let circles = &life.keep.circles;
+            shell.parent.asleep = life.day.phase == Phase::Night;
+            shell.parent.next_circle = circles.next_to_open();
+            shell.parent.all_games = circles.open_all;
             if let Some(d) = shell.parent.tick(seconds, calm) {
                 if d == Decision::Pause {
                     let o = gestures.cancel();
