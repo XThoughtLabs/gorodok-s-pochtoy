@@ -152,6 +152,10 @@ pub trait Holst {
     /// Ровный цвет: темнота поверх сцены, пустой экран.
     fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, tsvet: Tsvet);
     fn kartinka(&mut self, k: &Kartinka);
+    /// Та же картинка, но цвет в каждом углу свой и плавно меняется между ними: так
+    /// нарисованы туман на стекле и налёт на меди. Углы по часовой стрелке с левого
+    /// верхнего.
+    fn kartinka_po_uglam(&mut self, k: &Kartinka, tsveta: &[Tsvet; 4]);
     fn kukla(&mut self, k: &Kukla);
 }
 
@@ -164,6 +168,17 @@ pub struct Chast<'a> {
     pub k: f32,
 }
 
+impl Chast<'_> {
+    fn sdvinut<'k>(&self, k: &Kartinka<'k>) -> Kartinka<'k> {
+        Kartinka {
+            x: self.x + k.x * self.k,
+            y: self.y + k.y * self.k,
+            shirina: k.shirina * self.k,
+            ..*k
+        }
+    }
+}
+
 impl Holst for Chast<'_> {
     fn pryamougolnik(&mut self, x: f32, y: f32, w: f32, h: f32, tsvet: Tsvet) {
         let k = self.k;
@@ -171,12 +186,10 @@ impl Holst for Chast<'_> {
             .pryamougolnik(self.x + x * k, self.y + y * k, w * k, h * k, tsvet);
     }
     fn kartinka(&mut self, k: &Kartinka) {
-        self.h.kartinka(&Kartinka {
-            x: self.x + k.x * self.k,
-            y: self.y + k.y * self.k,
-            shirina: k.shirina * self.k,
-            ..*k
-        });
+        self.h.kartinka(&self.sdvinut(k));
+    }
+    fn kartinka_po_uglam(&mut self, k: &Kartinka, tsveta: &[Tsvet; 4]) {
+        self.h.kartinka_po_uglam(&self.sdvinut(k), tsveta);
     }
     fn kukla(&mut self, k: &Kukla) {
         self.h.kukla(&Kukla {

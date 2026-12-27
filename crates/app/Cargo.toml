@@ -16,6 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+arcades = { path = "../arcades" }
 # Тот же разборщик звука, что внутри движка: проверка раскодирует им каждый файл.
 audrey = "0.3"
 

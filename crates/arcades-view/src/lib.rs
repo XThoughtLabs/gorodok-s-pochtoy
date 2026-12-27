@@ -7,6 +7,7 @@
 
 pub mod holst;
 pub mod karusel;
+pub mod mini;
 pub mod muzyka;
 pub mod obshchee;
 pub mod orehopad;
@@ -16,4 +17,5 @@ pub mod podushki;
 pub mod resursy;
 pub mod sad;
 pub mod shar;
+pub mod veshchi;
 pub mod zvuki;

@@ -27,6 +27,7 @@ use art::{Loading, PrankArt, Town};
 use band::Band;
 use contract::{Action, Target, TargetId};
 use files::{OpenError, RealDisk, Store};
+use gorodok_core::arcade::Play;
 use gorodok_core::content;
 use gorodok_core::day::{Channel, Phase, Settings, LOUDEST};
 use gorodok_core::game::{Command, Game, Input, Op, OpResult, Parent, Scene};
@@ -359,7 +360,7 @@ impl Shell {
                     b.leave();
                 }
             }
-            Command::ArcadeMusic(r) => self.band = Some(Band::begin(r, &self.sounds)),
+            Command::ArcadeMusic(p) => self.band = Some(Band::begin(p, &self.sounds)),
             Command::Layers(n) => {
                 if let Some(b) = &mut self.band {
                     b.layers(n);
@@ -440,7 +441,7 @@ impl Shell {
                 }),
             ),
             Scene::Square => {
-                self.stage.clear(None);
+                self.stage.clear();
                 let mut music = vec![
                     content::MUSIC_SQUARE.to_string(),
                     content::AIR_SQUARE.to_string(),
@@ -457,9 +458,9 @@ impl Shell {
                 (music, Ok(None))
             }
             Scene::House(r) => {
-                // Без плитки аркады комната всё равно открывается.
-                if let Err(e) = self.stage.load_ticket(r).await {
-                    self.journal.line(&format!("plitka {r:?}: {e}"));
+                // Без полки с играми комната всё равно открывается.
+                if let Err(e) = self.stage.load_shelf(r).await {
+                    self.journal.line(&format!("polka {r:?}: {e}"));
                 }
                 (
                     vec![r.music().to_string()],
@@ -467,16 +468,16 @@ impl Shell {
                 )
             }
             Scene::Album => {
-                self.stage.clear(None);
+                self.stage.clear();
                 (vec![content::MUSIC_ALBUM.to_string()], Ok(None))
             }
             Scene::Evening => {
-                self.stage.clear(None);
+                self.stage.clear();
                 (vec![content::MUSIC_LULLABY.to_string()], Ok(None))
             }
-            Scene::Arcade(r) => (
-                band::codes(r).to_vec(),
-                self.stage.load_arcade(r).await.map(|()| None),
+            Scene::Arcade(p) => (
+                band::codes(p).to_vec(),
+                self.stage.load_arcade(p).await.map(|()| None),
             ),
         };
         // Фон площади уже назван выше: вечер наступает и при открытом занавесе.
@@ -489,7 +490,8 @@ impl Shell {
             }
         }
         let host = match scene {
-            Scene::House(r) | Scene::Arcade(r) => Some(r),
+            Scene::House(r) => Some(r),
+            Scene::Arcade(p) => Some(p.who),
             _ => None,
         };
         let day = &self.game.life().day;
@@ -551,7 +553,8 @@ impl Shell {
                     let at = r.at();
                     self.tell(Input::CartAt(at));
                 }
-                if id == town::GROUND {
+                // Поляна мини-игры стоит под тем же номером, что и земля на площади.
+                if id == town::GROUND && self.game.scene() == Scene::Square {
                     let at = Point::new(at.0, at.1);
                     if !self.game.on_pigeon(at) {
                         self.ripple = Some(Ripple {
@@ -643,6 +646,7 @@ impl Shell {
     fn drag(&self) -> Option<(TargetId, (f32, f32))> {
         /// С такого сдвига палец уже тянет, а не нажимает.
         const PULLED: f32 = 18.0;
+        self.game.task()?;
         let (id, at) = (self.pressed?, self.finger?);
         let far = (at.0 - self.pressed_at.0).hypot(at.1 - self.pressed_at.1);
         // Гость, куст или кнопка за пальцем не идут.
@@ -679,6 +683,10 @@ impl Shell {
     /// Один шаг активного времени.
     fn step(&mut self) {
         self.now += 1.0 / contract::STEPS_PER_SECOND as f32;
+        if self.game.arcade().is_some() {
+            let whole = |(x, y): (f32, f32)| (x.round() as i32, y.round() as i32);
+            self.tell(Input::Finger(self.finger.map(whole)));
+        }
         self.tell(Input::Step);
         let arrived = self.ride.as_mut().and_then(|r| r.step().then_some(r.op));
         if let Some(op) = arrived {
@@ -918,7 +926,7 @@ fn all_music() -> Vec<String> {
     all.extend(content::Resident::ALL.map(content::Resident::music));
     all.extend(content::AIRS);
     let mut all: Vec<String> = all.into_iter().map(str::to_string).collect();
-    all.extend(content::Resident::ALL.into_iter().flat_map(band::codes));
+    all.extend(Play::all().flat_map(band::codes));
     all
 }
 

@@ -146,6 +146,9 @@ impl Holst for Zapis {
             ramka: (po(f32::min, 0), po(f32::min, 1), po(f32::max, 0), po(f32::max, 1)),
         });
     }
+    fn kartinka_po_uglam(&mut self, k: &Kartinka, _: &[Tsvet; 4]) {
+        self.kartinka(k);
+    }
     fn kukla(&mut self, k: &Kukla) {
         assert!([k.x, k.y, k.k, k.vremya].iter().all(|v| v.is_finite()));
         let kukla = kukly()
@@ -450,13 +453,14 @@ fn stseny_risuyut_vsyu_igru_i_vsemi_kartinkami() {
         lishnie.is_empty(),
         "нарисованы не те картинки, что в списке: {lishnie:?}"
     );
-    // Список совпадает с папкой.
+    // Список совпадает с папкой. Картинки мини-игр проверяет `mini.rs`.
     let mut fayly = BTreeSet::new();
     for papka in std::fs::read_dir(assets().join("arcades")).unwrap() {
         let papka = papka.unwrap();
         for f in std::fs::read_dir(papka.path()).unwrap() {
             let imya = f.unwrap().file_name().into_string().unwrap();
-            if imya.ends_with(".png") || imya.ends_with(".jpg") {
+            let mini = papka.file_name() == "veshchi" || imya == "plitka.jpg";
+            if !mini && (imya.ends_with(".png") || imya.ends_with(".jpg")) {
                 fayly.insert(format!("{}/{imya}", papka.file_name().to_string_lossy()));
             }
         }
@@ -1084,6 +1088,9 @@ impl Holst for Tselikom {
             .find(|x| **x == k.kod)
             .expect("картинка из списка");
         self.0.push(Kartinka { kod, ..*k });
+    }
+    fn kartinka_po_uglam(&mut self, k: &Kartinka, _: &[Tsvet; 4]) {
+        self.kartinka(k);
     }
     fn kukla(&mut self, _: &Kukla) {}
 }

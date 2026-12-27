@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::motion::{ease, pop, Rest};
+use crate::stage::{Look, Place};
 use contract::Game as _;
+use gorodok_core::arcade::Play;
+use gorodok_core::circles::{Mark, Slot, GAMES};
 use gorodok_core::game::Game;
 use gorodok_core::tasks::{gears, hide, item, nuts, pie, Task};
 
@@ -29,6 +32,9 @@ const HELD_PIECE: TargetId = pie::PIE;
 const PIECE_AT: (f32, f32) = (1535.0, 585.0);
 /// Полка, на которой стоит то, что чинит Ёж: середина низа и высота вещи.
 const BROKEN: (f32, f32, f32) = (466.0, 309.0, 212.0);
+
+/// Доска под полкой с играми: левый верхний угол и размер.
+const SHELF_BOARD: (f32, f32, f32, f32) = (520.0, 30.0, 890.0, 926.0);
 
 /// Дверца котла Дракончика: середина и радиус отверстия.
 const FIREBOX: (f32, f32, f32) = (955.0, 506.0, 63.0);
@@ -120,17 +126,17 @@ pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m:
         m,
         dusk: None,
     };
-    if r == Resident::Yozh {
-        pen.broken_thing(m.game);
-    }
     if r == Resident::Drakonchik && m.game.done().is_some() {
         pen.fire();
     }
     if r == Resident::Kot {
         pen.behind_the_table(back);
     } else {
-        pen.door(r);
         pen.host(r, HOST);
+    }
+    let shelf = m.game.shelf();
+    if !shelf {
+        pen.in_front(r);
     }
     match m.game.task() {
         Some(Task::Hide(t)) => pen.bushes(t.view()),
@@ -146,7 +152,11 @@ pub fn room(painter: &mut Painter, art: &Town, back: &Texture2D, r: Resident, m:
     if let Some((x, y, w, who)) = pen.stamp(pigeon.0, pigeon.1 - 90.0) {
         pen.stamp_picture(x, y, w, who);
     }
-    pen.ticket(r);
+    if shelf {
+        pen.shelf(r);
+    } else {
+        pen.ticket(r);
+    }
     pen.hand();
 }
 
@@ -172,6 +182,14 @@ impl Pen<'_> {
     }
 
     /// Дверь на площадь. На ней сидит голубь: отсюда он подсказывает.
+    /// Что стоит перед доской с играми: дверь, голубь и вещь, которую чинит Ёж.
+    fn in_front(&mut self, r: Resident) {
+        if r == Resident::Yozh {
+            self.broken_thing(self.m.game);
+        }
+        self.door(r);
+    }
+
     fn door(&mut self, r: Resident) {
         let (door, (x, y)) = door_spot(r);
         self.shadow(door.x, door.base - 4.0, door.w * 0.62);
@@ -182,7 +200,8 @@ impl Pen<'_> {
         self.puppet(&art.pigeon, anim, time, x, y, PIGEON_HEIGHT, false, cross);
     }
 
-    /// Плитка аркады: хозяин зовёт поиграть. Она выскакивает и чуть покачивается.
+    /// Одна картинка: полёт Дракончика, без которого письмо не доставить. Она выскакивает
+    /// и чуть покачивается.
     fn ticket(&mut self, r: Resident) {
         if !self.m.game.ticket() {
             return;
@@ -192,9 +211,130 @@ impl Pen<'_> {
         let age = self.m.reactions.age(Actor::Ticket, self.m.now);
         let calls = 1.0 + 0.015 * (self.m.now * 3.0).sin();
         let size = age.map_or(calls, |a| pop(a / 0.5)) * pressed_scale(self.m, town::TICKET);
-        let (art, stage, now) = (self.art, self.m.stage, self.m.now);
         self.shadow(x, y + h as f32 * 0.54, w as f32 * 0.42 * size);
-        stage.draw_ticket(self.painter, art, r, x, y, size, now);
+        let at = Place { x, y, size };
+        self.tile(Play::first(r), Look::Bright, at);
+    }
+
+    fn tile(&mut self, p: Play, look: Look, at: Place) {
+        let (art, stage, now) = (self.art, self.m.stage, self.m.now);
+        stage.draw_tile(self.painter, art, p, look, at, now);
+    }
+
+    /// Полка с шестью играми: сверху большая новая или та, что откроется следующей, под ней
+    /// все шесть по порядку. Пройденные со звездой, будущие под замком.
+    fn shelf(&mut self, r: Resident) {
+        let circles = &self.m.game.life().keep.circles;
+        let age = self.m.reactions.age(Actor::Ticket, self.m.now);
+        let (big, slot) = self.m.game.shelf_big(r);
+        self.shelf_board(age.map_or(1.0, |a| (a / 0.25).min(1.0)));
+        self.in_front(r);
+        for number in 1..=GAMES {
+            let (x, y, w, h) = town::shelf_slot(number);
+            let id = TargetId(town::SHELF + u32::from(number));
+            let slot = circles.slot(r, number);
+            // Маленькие вылетают вслед за большой, одна за другой.
+            let out = age.map_or(1.0, |a| pop(a / 0.4 - 0.4 - 0.18 * f32::from(number)));
+            let at = self.shelf_place(id, (x, y, w, h), out);
+            let look = Look::of(slot, circles.open_all);
+            if number == big.number && look == Look::Bright && slot != Slot::Passed {
+                self.new_game_glow(at, 0.8);
+            }
+            self.tile(Play::new(r, number), look, at);
+            if slot == Slot::Passed {
+                self.passed_star(at, 62.0);
+            }
+        }
+        let look = Look::of(slot, circles.open_all);
+        let calls = match look {
+            Look::Bright => 1.0 + 0.015 * (self.m.now * 3.0).sin(),
+            Look::Locked => 1.0,
+        };
+        let out = age.map_or(calls, |a| pop(a / 0.5));
+        let at = self.shelf_place(town::TICKET, town::SHELF_BIG, out);
+        if slot == Slot::New {
+            self.new_game_glow(at, 1.0);
+        }
+        self.tile(big, look, at);
+        match slot {
+            Slot::Passed => self.passed_star(at, 96.0),
+            Slot::Locked if look == Look::Locked => self.who_has_played(r, at),
+            _ => {}
+        }
+    }
+
+    /// Доска под картинками: закрывает остатки задания, и видно только игры.
+    fn shelf_board(&mut self, seen: f32) {
+        let (x, y, w, h) = SHELF_BOARD;
+        let shade = Color::new(0.24, 0.13, 0.05, 0.34 * seen);
+        self.painter
+            .round_rect(x + 6.0, y + 14.0, w, h, 40.0, shade);
+        let (art, stage) = (self.art, self.m.stage);
+        stage.draw_board(self.painter, art, SHELF_BOARD, seen);
+    }
+
+    /// Середина и размер картинки на полке. Закрытая от нажатия качается.
+    fn shelf_place(&self, id: TargetId, slot: (i32, i32, i32, i32), out: f32) -> Place {
+        let (x, y, w, h) = slot;
+        Place {
+            x: x as f32 + w as f32 / 2.0 + self.wobble(id),
+            y: y as f32 + h as f32 / 2.0,
+            size: w as f32 / town::TICKET_SIZE.0 as f32 * out * pressed_scale(self.m, id),
+        }
+    }
+
+    /// Свет за новой игрой: она зовёт.
+    fn new_game_glow(&self, at: Place, bright: f32) {
+        let breath = 1.0 + 0.05 * (self.m.now * 2.2).sin();
+        let (w, h) = (town::TICKET_SIZE.0 as f32, town::TICKET_SIZE.1 as f32);
+        let k = at.size * breath * 0.86;
+        let glow = Color::new(1.0, 0.90, 0.50, bright);
+        self.painter.spot(at.x, at.y, w * k, h * k, glow);
+        self.painter
+            .spot(at.x, at.y, w * k * 0.86, h * k * 0.92, glow);
+    }
+
+    /// Звезда на углу пройденной игры.
+    fn passed_star(&self, at: Place, w: f32) {
+        let (tw, th) = (town::TICKET_SIZE.0 as f32, town::TICKET_SIZE.1 as f32);
+        let (x, y) = (
+            at.x + tw * at.size * 0.5 - w * 0.34,
+            at.y - th * at.size * 0.5 + w * 0.34,
+        );
+        self.centred(&self.art.props.star, x, y, w, 8.0, WHITE);
+    }
+
+    /// Под закрытой игрой видно, чего она ждёт: портреты жителей, у кого в этом круге уже
+    /// сыграно, яркие, остальные серые. Если ждёт только завтрашнего дня, там погасший
+    /// фонарик, такой же, как над домом на площади.
+    fn who_has_played(&self, r: Resident, at: Place) {
+        let circles = &self.m.game.life().keep.circles;
+        let h = town::TICKET_SIZE.1 as f32 * at.size;
+        let y = at.y + h * 0.5 - 58.0 * at.size;
+        if circles.mark(r) == Mark::Tomorrow {
+            let x = at.x - town::TICKET_SIZE.0 as f32 * at.size * 0.32;
+            let y = at.y - h * 0.16;
+            let w = 84.0 * at.size;
+            self.centred(&self.art.props.dark_lantern, x, y, w, 0.0, WHITE);
+            return;
+        }
+        let waiting = circles.waiting();
+        for (i, who) in Resident::ALL.into_iter().enumerate() {
+            let x = at.x + 65.0 * at.size * (i as f32 - 2.5);
+            let r = 29.0 * at.size;
+            let (plate, tint) = if waiting.contains(&who) {
+                (
+                    Color::new(0.62, 0.58, 0.52, 1.0),
+                    Color::new(0.42, 0.40, 0.40, 0.75),
+                )
+            } else {
+                (Color::new(1.0, 0.93, 0.66, 1.0), WHITE)
+            };
+            self.painter
+                .disc(x, y, r + 3.0, Color::new(0.45, 0.28, 0.13, 1.0));
+            self.painter.disc(x, y, r, plate);
+            self.tinted_portrait(who, x, y, 2.0 * r * 0.86, 0.0, tint);
+        }
     }
 
     /// Насколько предмет качнулся после нажатия, в градусах.
@@ -503,7 +643,6 @@ impl Pen<'_> {
         let part = [0.0, TABLE_TOP / h, 1.0, 1.0];
         let corners = [[0.0, TABLE_TOP], [w, TABLE_TOP], [w, h], [0.0, h]];
         self.painter.quad(Some(back), corners, part, [WHITE; 4]);
-        self.door(Resident::Kot);
     }
 
     fn pie(&mut self, v: &pie::View) {

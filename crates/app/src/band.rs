@@ -4,25 +4,13 @@
 //! громкость ([`Sloi`]). Поэтому слой вступает в такт.
 
 use arcades_view::muzyka::Sloi;
-use arcades_view::resursy::{Arkada, ARKADY, CHASTI_MUZYKI};
-use gorodok_core::arcade;
-use gorodok_core::content::Resident;
+use arcades_view::resursy::{osnova_cherez, CHASTI_MUZYKI};
+use gorodok_core::arcade::Play;
 use kit::sound::{Sounds, FADE_OUT};
 
 /// Коды пяти частей: вступление, три слоя, концовка.
-pub fn codes(r: Resident) -> [String; 5] {
-    CHASTI_MUZYKI.map(|part| format!("muz-{}-{part}", arcade::folder(r)))
-}
-
-/// Аркада жителя в списке `ARKADY`.
-pub fn number(r: Resident) -> usize {
-    let folder = arcade::folder(r);
-    // Все папки в списке есть, это проверяет тест.
-    ARKADY.iter().position(|a| a.kod == folder).unwrap_or(0)
-}
-
-fn row(r: Resident) -> &'static Arkada {
-    &ARKADY[number(r)]
+pub fn codes(p: Play) -> [String; 5] {
+    CHASTI_MUZYKI.map(|part| format!("muz-{}-{part}", p.folder()))
 }
 
 pub struct Band {
@@ -41,12 +29,12 @@ pub struct Band {
 }
 
 impl Band {
-    pub fn begin(r: Resident, sounds: &Sounds) -> Band {
-        let codes = codes(r);
+    pub fn begin(p: Play, sounds: &Sounds) -> Band {
+        let codes = codes(p);
         sounds.start_part(&codes[0], false, sounds.music_volume());
         Band {
             codes,
-            loops_after: row(r).osnova_cherez,
+            loops_after: osnova_cherez(p.folder()),
             layers: Sloi::default(),
             seconds: 0.0,
             playing: false,
@@ -122,20 +110,23 @@ impl Band {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arcades_view::resursy::kody_igr;
+    use gorodok_core::content::Resident;
 
     #[test]
-    fn every_resident_has_an_arcade_in_the_list() {
-        for r in Resident::ALL {
-            assert_eq!(row(r).kod, arcade::folder(r));
-            assert!(row(r).osnova_cherez > 0.0);
+    fn every_game_is_in_the_list() {
+        let list: Vec<_> = kody_igr().collect();
+        for p in Play::all() {
+            assert!(list.contains(&p.folder()), "{p:?}");
         }
+        assert_eq!(list.len(), Play::all().count());
     }
 
     #[test]
     fn layers_begin_after_the_intro_and_leave_smoothly() {
         // Звуков нет, проверяется только ход времени.
         let sounds = Sounds::new();
-        let mut b = Band::begin(Resident::Belka, &sounds);
+        let mut b = Band::begin(Play::first(Resident::Belka), &sounds);
         b.layers(1);
         assert!(b.tick(1.9, &sounds) && !b.playing);
         assert!(b.tick(0.2, &sounds) && b.playing);
@@ -154,7 +145,7 @@ mod tests {
     #[test]
     fn finale_stops_the_layers() {
         let sounds = Sounds::new();
-        let mut b = Band::begin(Resident::Yozh, &sounds);
+        let mut b = Band::begin(Play::new(Resident::Yozh, 4), &sounds);
         b.tick(5.0, &sounds);
         assert!(b.playing);
         b.finale(&sounds);

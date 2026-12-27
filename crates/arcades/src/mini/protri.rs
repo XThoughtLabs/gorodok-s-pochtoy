@@ -61,6 +61,11 @@ impl Protri {
         }
     }
 
+    /// Все три поля игры по порядку конов.
+    pub fn oblasti(&self) -> &Chisla {
+        &self.chisla
+    }
+
     /// Точка холста, где стоит узел.
     pub fn uzel(&self, i: usize) -> (i32, i32) {
         let (s, r) = ((i % (STOLBTSOV + 1)) as i32, (i / (STOLBTSOV + 1)) as i32);

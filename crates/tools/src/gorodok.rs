@@ -6,7 +6,7 @@
 
 use crate::pixels;
 use crate::{make_dir, open_rgba, read_json, save_png};
-use arcades_view::resursy::{ARKADY, CHASTI_MUZYKI};
+use arcades_view::resursy::{kody_igr, CHASTI_MUZYKI};
 use image::{imageops, RgbaImage};
 use kit::assets::Manifest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -396,9 +396,8 @@ fn sounds(src: &Path, out: &Path, manifest: &mut Manifest) -> Result<(), String>
     let sources = read_json(&src.join("gotovye/istochniki.json"))?;
     let mut borrowed = String::new();
     let short = gorodok_core::content::effects();
-    let arcades = ARKADY
-        .iter()
-        .flat_map(|a| CHASTI_MUZYKI.map(|part| format!("muz-{}-{part}", a.kod)));
+    let arcades =
+        kody_igr().flat_map(|game| CHASTI_MUZYKI.map(|part| format!("muz-{game}-{part}")));
     // Папка у художника звука, папка в игре и имя. Картинки фонов в игре уже заняли `fony`.
     let airs = gorodok_core::content::AIRS.map(|f| ("fony", "zvuki", f.to_string()));
     let names = MUSIC

@@ -72,6 +72,48 @@ pub fn ruka_podskazki(h: &mut dyn Holst, tsel: &Shape, vremya: f32) {
     );
 }
 
+/// С такой скоростью рука подсказки ведёт палец, точек в секунду.
+const RUKA_VEDYOT: f32 = 420.0;
+
+/// Рука подсказки ведёт палец по дороге из нескольких точек: появилась, прошла, растаяла
+/// и начинает снова.
+pub fn ruka_po_doroge(h: &mut dyn Holst, doroga: &[(i32, i32)], vremya: f32) {
+    let tochki: Vec<(f32, f32)> = doroga.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+    let dlina = |i: usize| (tochki[i + 1].0 - tochki[i].0).hypot(tochki[i + 1].1 - tochki[i].1);
+    let vsego: f32 = (0..tochki.len().saturating_sub(1)).map(dlina).sum();
+    if vsego < 1.0 {
+        return;
+    }
+    const PERED: f32 = 0.35;
+    const POSLE: f32 = 0.5;
+    let idyot = (vsego / RUKA_VEDYOT).max(0.8);
+    let t = vremya.rem_euclid(PERED + idyot + POSLE);
+    let mut ostalos = plavno((t - PERED) / idyot) * vsego;
+    let mut i = 0;
+    while i + 2 < tochki.len() && ostalos > dlina(i) {
+        ostalos -= dlina(i);
+        i += 1;
+    }
+    let dolya = (ostalos / dlina(i).max(1.0)).min(1.0);
+    let x = tochki[i].0 + (tochki[i + 1].0 - tochki[i].0) * dolya;
+    let y = tochki[i].1 + (tochki[i + 1].1 - tochki[i].1) * dolya;
+    let vidno = (t / PERED)
+        .min((PERED + idyot + POSLE - t) / POSLE)
+        .clamp(0.0, 1.0);
+    h.kartinka(&Kartinka::nova("obshchee/svet.png", x, y, 210.0).vidimost(0.8 * vidno));
+    // Пока рука ведёт, палец прижат; до и после он чуть приподнят.
+    let prizhat = ((t / PERED).min((PERED + idyot + POSLE - t) / POSLE)).clamp(0.0, 1.0);
+    let y = y - 26.0 * (1.0 - prizhat);
+    // К нижнему краю рука тянется сверху, к верхнему снизу: так она вся видна.
+    let snizu = y < 400.0;
+    h.kartinka(
+        &Kartinka::nova("obshchee/ruka.png", x, y, 150.0)
+            .opora(0.57, 0.97)
+            .k(1.0, if snizu { -1.0 } else { 1.0 })
+            .vidimost(vidno),
+    );
+}
+
 /// Середина счёта по высоте.
 pub const SCHYOT_Y: f32 = 88.0;
 
@@ -255,6 +297,7 @@ impl Geroy {
     pub const STOIT: &'static str = "dyshit-morgaet";
     pub const RAD: &'static str = "raduetsya";
     pub const MASHET: &'static str = "mashet";
+    pub const GOVORIT: &'static str = "govorit";
     pub const IDYOT: &'static str = "idyot";
 
     pub fn novyy(imya: &'static str) -> Self {

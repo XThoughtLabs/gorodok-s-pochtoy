@@ -1,8 +1,8 @@
-//! Плитка аркады: картинка, по которой её выбирают в домике и в меню пробы.
+//! Плитка игры: картинка, по которой её выбирают в домике и в меню пробы.
 
 use crate::holst::{Chast, Holst, Kartinka, Kukla};
 use crate::obshchee::{self, Geroy};
-use crate::resursy::{ARKADY, GEROI};
+use crate::resursy::{plitka_mini, ARKADY, GEROI};
 use crate::{karusel, orehopad, pirozhki, podushki, sad, shar};
 
 /// Размер плитки вместе с рамкой. Рамка закрывает края картинки внутри.
@@ -10,9 +10,51 @@ pub const PLITKA_W: i32 = 440;
 pub const PLITKA_H: i32 = 340;
 const RAMKA: f32 = 12.0;
 
-/// Плитка аркады с рамкой, середина в точке (0, 0): её комната, хозяин и главный
-/// предмет. `nomer`: место аркады в списке `ARKADY`.
-pub fn narisovat(h: &mut Chast, nomer: usize, vremya: f32) {
+/// Плитка игры с рамкой, середина в точке (0, 0). `kod`: аркада или мини-игра.
+pub fn narisovat(h: &mut Chast, kod: &str, vremya: f32) {
+    match ARKADY.iter().position(|a| a.kod == kod) {
+        Some(nomer) => arkada(h, nomer, vremya),
+        // У мини-игры это готовый снимок: на полке их стоит сразу пять.
+        None => {
+            let snimok = plitka_mini(kod);
+            h.kartinka(&Kartinka::nova(&snimok, 0.0, 0.0, PLITKA_W as f32 - 2.0 * RAMKA));
+        }
+    }
+    h.kartinka(&Kartinka::nova("obshchee/ramka.png", 0.0, 0.0, PLITKA_W as f32));
+}
+
+/// Деревянная доска под полкой с играми: рамка по краям целая, растянута только середина.
+pub fn doska(h: &mut dyn Holst, levo: f32, verh: f32, w: f32, vys: f32, vidimost: f32) {
+    const KARTINKA: &str = "veshchi/doska.png";
+    const SHIRINA: f32 = 376.0;
+    const VYSOTA: f32 = 238.0;
+    /// Рамка с углами в точках картинки и во сколько раз она крупнее на экране.
+    const KRAY: f32 = 42.0;
+    const KRUPNEE: f32 = 1.15;
+    // Начало куска и его размер: на картинке долями и на экране точками.
+    let kuski = |vsego: f32, nado: f32| {
+        let (kray, na_ekrane) = (KRAY / vsego, KRAY * KRUPNEE);
+        [
+            (0.0, kray, 0.0, na_ekrane),
+            (kray, 1.0 - 2.0 * kray, na_ekrane, nado - 2.0 * na_ekrane),
+            (1.0 - kray, kray, nado - na_ekrane, na_ekrane),
+        ]
+    };
+    for (v, dv, y, dy) in kuski(VYSOTA, vys) {
+        for (u, du, x, dx) in kuski(SHIRINA, w) {
+            h.kartinka(
+                &Kartinka::nova(KARTINKA, levo + x, verh + y, SHIRINA)
+                    .opora(0.0, 0.0)
+                    .kusok([u, v, du, dv])
+                    .k(dx / (SHIRINA * du), dy / (VYSOTA * dv))
+                    .vidimost(vidimost),
+            );
+        }
+    }
+}
+
+/// Комната аркады, хозяин и главный предмет.
+fn arkada(h: &mut Chast, nomer: usize, vremya: f32) {
     let kod = ARKADY[nomer].kod;
     let kachaetsya = 10.0 * (vremya * 2.0).sin();
     // Какая часть фона видна: по высоте весь, по ширине от `levo`.
@@ -96,5 +138,4 @@ pub fn narisovat(h: &mut Chast, nomer: usize, vremya: f32) {
         }
         _ => {}
     }
-    h.kartinka(&Kartinka::nova("obshchee/ramka.png", 0.0, 0.0, PLITKA_W as f32));
 }

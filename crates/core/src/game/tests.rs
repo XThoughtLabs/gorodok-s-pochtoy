@@ -393,12 +393,20 @@ impl Shell {
         let (big, slot) = self.game.shelf_big(r);
         if slot == Slot::Locked {
             self.tap(town::TICKET);
-            assert_eq!(self.game.scene(), Scene::House(r), "закрытая игра открылась");
+            assert_eq!(
+                self.game.scene(),
+                Scene::House(r),
+                "закрытая игра открылась"
+            );
         }
         if !step.is_multiple_of(5) {
             // Последняя из маленьких закрыта, и тогда ребёнок уходит в дверь.
             let small = TargetId(town::SHELF + 1 + step as u32 % u32::from(big.number));
-            self.tap(if slot == Slot::Locked { small } else { town::TICKET });
+            self.tap(if slot == Slot::Locked {
+                small
+            } else {
+                town::TICKET
+            });
         }
         if matches!(self.game.scene(), Scene::Arcade(_)) {
             self.play_arcade(self.log.len() as u32 % 6);
@@ -755,7 +763,7 @@ fn every_hero_grumbles_after_three_taps_in_turn() {
 }
 
 /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
-const NO_PLACE_YET: &[&str] = &["golub-krug", "golub-fonarik", "golub-krug-lenivets"];
+const NO_PLACE_YET: &[&str] = &[];
 
 /// Все реплики, которые прозвучали в пробежке по всем местам игры за много дней.
 fn everything_said() -> std::collections::BTreeSet<&'static str> {
@@ -780,6 +788,20 @@ fn everything_said() -> std::collections::BTreeSet<&'static str> {
         s = Shell::new(Some(kept));
         s.steps(2 * TITLE_HINT);
     }
+    // На площади долго тихо, а в домах ждут новые игры.
+    let mut s = Shell::new(Some(free_play()));
+    s.tap(town::PLAY);
+    s.steps(3 * HINT);
+    said.extend(s.lines());
+    // В круге остался один Ленивец.
+    let mut kept = free_play();
+    circle_waits_for(&mut kept, &[Resident::Lenivets]);
+    let mut s = Shell::new(Some(kept));
+    s.tap(town::PLAY);
+    s.visit(Resident::Kot);
+    s.solve(0);
+    s.tap(town::DOOR);
+    said.extend(s.lines());
     // И все игры подряд, то ловко, то с ошибками, то с долгой тишиной.
     for p in Play::all() {
         for style in 0..5 {
@@ -2270,6 +2292,56 @@ fn circle_waits_for(snapshot: &mut Snapshot, left: &[Resident]) {
     }
 }
 
+fn parties(s: &Shell) -> usize {
+    let party = |c: &&Command| **c == Command::React(Actor::Party);
+    s.log.iter().filter(party).count()
+}
+
+#[test]
+fn passed_circle_is_celebrated_once_on_the_square() {
+    let mut snapshot = free_play();
+    circle_waits_for(&mut snapshot, &[]);
+    let mut s = Shell::new(Some(snapshot));
+    s.talking = true;
+    s.tap(town::PLAY);
+    while s.speaking.is_some() {
+        s.hush();
+    }
+    assert_eq!(parties(&s), 1);
+    assert!(s.lines().iter().any(|l| l.starts_with("golub-krug-")));
+    assert!(s.sounds().contains(&content::PARTY[0]));
+    let saved = s.saved.last().cloned().expect("есть снимок");
+    assert!(!saved.life.keep.circles.party_due());
+    assert_eq!(saved.life.keep.circles.complete(), 1);
+    // Возвращение на площадь и новый запуск праздник не повторяют.
+    s.talking = false;
+    s.visit(Resident::Kot);
+    s.tap(town::DOOR);
+    assert_eq!(parties(&s), 1);
+    let mut s = Shell::new(Some(saved));
+    s.tap(town::PLAY);
+    assert_eq!(parties(&s), 0);
+}
+
+#[test]
+fn circle_closed_at_the_sloths_is_celebrated_in_the_morning() {
+    let mut snapshot = at_sunset();
+    circle_waits_for(&mut snapshot, &[]);
+    snapshot.life.day.phase = Phase::Night;
+    let mut s = Shell::new(Some(snapshot));
+    s.talking = true;
+    s.send(Input::Today(6));
+    s.tap(town::PLAY);
+    while s.speaking.is_some() {
+        s.hush();
+    }
+    assert_eq!(parties(&s), 1);
+    let said = s.lines();
+    let at = |start: &str| said.iter().position(|l| l.starts_with(start)).unwrap();
+    assert!(at("golub-utro") < at("golub-krug-"));
+    assert!(at("golub-krug-") < at("golub-pisma"));
+}
+
 #[test]
 fn only_the_sloth_is_left_and_the_pigeon_says_so() {
     let mut snapshot = free_play();
@@ -2283,6 +2355,7 @@ fn only_the_sloth_is_left_and_the_pigeon_says_so() {
     s.tap(town::DOOR);
     assert_eq!(s.game.life().day.phase, Phase::Evening);
     assert!(s.log.contains(&Command::React(Actor::Sunset)));
+    assert!(s.lines().contains(&"golub-krug-lenivets"));
     // Вечером фонарик горит у него.
     let mark = s.game.life().mark(Resident::Lenivets);
     assert_eq!(mark, crate::circles::Mark::Lantern);
@@ -2298,6 +2371,7 @@ fn reminder_shows_the_house_with_a_lantern() {
     s.steps(HINT);
     assert_eq!(s.game.hint(), None, "сначала просто зовёт");
     s.steps(2 * HINT);
+    assert_eq!(s.lines().last(), Some(&"golub-fonarik"));
     assert_eq!(s.game.hint(), Some(town::house_target(Resident::Yozh)));
 }
 
@@ -2386,7 +2460,10 @@ fn evening_arcade_is_offered_once_and_is_not_counted() {
     s.visit(Resident::Lenivets);
     assert_eq!(s.lines()[s.lines().len() - 1], "lenivets-poigraem");
     s.tap(town::TICKET);
-    assert_eq!(s.game.scene(), Scene::Arcade(Play::first(Resident::Lenivets)));
+    assert_eq!(
+        s.game.scene(),
+        Scene::Arcade(Play::first(Resident::Lenivets))
+    );
     assert_eq!(s.game.life().day.games, 3);
     s.tap(arcade::BACK);
     assert_eq!(s.game.scene(), Scene::House(Resident::Lenivets));

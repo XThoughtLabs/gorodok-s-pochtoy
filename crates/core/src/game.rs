@@ -540,7 +540,8 @@ impl Game {
                 }
             }
             Input::GoTo(p) => {
-                if self.accepts(town::GROUND) {
+                // Под тем же номером в мини-играх стоит вся поляна.
+                if self.scene == Scene::Square && self.accepts(town::GROUND) {
                     self.awake();
                     if self.on_pigeon(p) {
                         let coo = self.next_sound(content::PIGEON);

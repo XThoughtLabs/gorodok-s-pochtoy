@@ -2,9 +2,11 @@
 //!
 //! Файл это один объект JSON из пар «строка: строка». В коде звука `{n}`
 //! заменяется числом события: `"schet": "lesenka-{n}"`. Запись `{1-3}`
-//! значит «три варианта по очереди»: `"oreh-tyuk": "oreh-v-korzinku-{1-3}"`.
+//! значит «три варианта по очереди»: `"oreh-tyuk": "oreh-v-korzinku-{1-3}"`. Запись
+//! `{n3}` это по числу события, но не больше трёх: столько звуков записано.
 
 use crate::resursy::{ARKADY, ZVUK_PODSKAZKI};
+use arcades::mini::IGRY;
 use arcades::NAIBOLSHIY_SCHYOT;
 use contract::Event;
 use std::collections::HashMap;
@@ -104,7 +106,14 @@ impl Tablitsa {
         let (_, kod) = self.pary.iter().find(|(k, _)| k == sobytie.code)?;
         Some(match varianty(kod) {
             Some((do_, ot, po, posle)) => format!("{do_}{}{posle}", ot + raz % (po - ot + 1)),
-            None => kod.replace("{n}", &sobytie.value.to_string()),
+            None => match po_chislu(kod) {
+                Some((do_, po, posle)) => {
+                    let n = sobytie.value;
+                    let est = po.is_none_or(|po| (1..=i64::from(po)).contains(&i64::from(n)));
+                    return est.then(|| format!("{do_}{n}{posle}"));
+                }
+                None => kod.clone(),
+            },
         })
     }
 
@@ -115,8 +124,8 @@ impl Tablitsa {
         for (_, kod) in &self.pary {
             if let Some((do_, ot, po, posle)) = varianty(kod) {
                 kody.extend((ot..=po).map(|i| format!("{do_}{i}{posle}")));
-            } else if kod.contains("{n}") {
-                kody.extend((1..=n_do).map(|n| kod.replace("{n}", &n.to_string())));
+            } else if let Some((do_, po, posle)) = po_chislu(kod) {
+                kody.extend((1..=po.unwrap_or(n_do)).map(|n| format!("{do_}{n}{posle}")));
             } else {
                 kody.push(kod.clone());
             }
@@ -131,16 +140,30 @@ impl Tablitsa {
     }
 }
 
-/// Коды звуков всех аркад вместе с подсказкой, без повторов.
+/// Коды звуков всех аркад и мини-игр вместе с подсказкой, без повторов.
 pub fn kody_vseh_arkad() -> Result<Vec<String>, String> {
     let mut kody = vec![ZVUK_PODSKAZKI.to_string()];
-    for a in ARKADY {
-        let tablitsa = Tablitsa::iz_json(a.zvuki).map_err(|e| format!("{}: {e}", a.kod))?;
+    let arkady = ARKADY.iter().map(|a| (a.kod, a.zvuki));
+    for (igra, zvuki) in arkady.chain(IGRY.iter().map(|i| (i.kod, i.zvuki))) {
+        let tablitsa = Tablitsa::iz_json(zvuki).map_err(|e| format!("{igra}: {e}"))?;
         kody.extend(tablitsa.vse_kody(NAIBOLSHIY_SCHYOT as u32));
     }
     kody.sort();
     kody.dedup();
     Ok(kody)
+}
+
+/// Разбирает `начало{n3}конец` на части: число, дальше которого звуков нет, может и не
+/// стоять.
+fn po_chislu(kod: &str) -> Option<(&str, Option<u32>, &str)> {
+    let (do_, ostatok) = kod.split_once("{n")?;
+    let (po, posle) = ostatok.split_once('}')?;
+    let po = if po.is_empty() {
+        None
+    } else {
+        Some(po.parse().ok()?)
+    };
+    Some((do_, po, posle))
 }
 
 /// Разбирает `начало{1-3}конец` на части.

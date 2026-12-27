@@ -237,12 +237,16 @@ impl Pen<'_> {
 
     /// Голова жителя: середина и высота.
     fn portrait(&self, who: Resident, x: f32, y: f32, tall: f32, angle: f32) {
+        self.tinted_portrait(who, x, y, tall, angle, WHITE);
+    }
+
+    fn tinted_portrait(&self, who: Resident, x: f32, y: f32, tall: f32, angle: f32, tint: Color) {
         let sprite = &self.art.residents[who.index()];
         if let Some(t) = sprite.face(anim::CALM_FACE) {
             let w = tall * t.width() / t.height();
             let (left, top) = (x - w / 2.0, y - tall / 2.0);
             self.painter
-                .image_rotated(t, left, top, w, tall, angle, (x, y), WHITE);
+                .image_rotated(t, left, top, w, tall, angle, (x, y), tint);
         }
     }
 

@@ -17,6 +17,7 @@ pub mod povtori;
 pub mod poymay;
 pub mod protri;
 pub mod razlozhi;
+pub mod robot;
 pub mod schet;
 pub mod uzor;
 pub mod vyberi;

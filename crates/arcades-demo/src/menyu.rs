@@ -68,7 +68,7 @@ pub fn tseli() -> Vec<Target> {
 
 pub fn narisovat(h: &mut dyn Holst, stupen: u8, vremya: f32) {
     h.kartinka(&Kartinka::fon("shar/fon.jpg"));
-    for i in 0..ARKADY.len() {
+    for (i, arkada) in ARKADY.iter().enumerate() {
         // Плитки стоят в три столбца.
         let (x, y) = plitka(i);
         let mut chast = Chast {
@@ -78,7 +78,7 @@ pub fn narisovat(h: &mut dyn Holst, stupen: u8, vremya: f32) {
             k: 1.0,
         };
         // Плитки оживают по-разному, а не хором.
-        plitka::narisovat(&mut chast, i, vremya + i as f32 * 0.9);
+        plitka::narisovat(&mut chast, arkada.kod, vremya + i as f32 * 0.9);
     }
     // Ступени: одна, две и три звезды; вокруг выбранной сияет кольцо.
     for i in 0..3u8 {

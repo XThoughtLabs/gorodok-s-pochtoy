@@ -1,4 +1,6 @@
-//! Список аркад и их файлы из `assets/arcades`.
+//! Список аркад и мини-игр и их файлы из `assets/arcades`.
+
+use arcades::mini::IGRY;
 
 /// Всё, что нужно знать об аркаде, чтобы её запустить и озвучить.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +35,62 @@ pub const KARUSEL: Arkada = arkada!("karusel", 2.0);
 pub const PODUSHKI: Arkada = arkada!("podushki", 3.0);
 
 pub const ARKADY: [Arkada; 6] = [OREHOPAD, SHAR, PIROZHKI, SAD, KARUSEL, PODUSHKI];
+
+/// То же `osnova_cherez` у тридцати мини-игр, в порядке [`IGRY`].
+const OSNOVA_MINI: [(&str, f32); 30] = [
+    ("enot-teplitsa", 2.069),
+    ("enot-teni", 2.727),
+    ("enot-babochki", 2.5),
+    ("enot-urozhay", 2.0),
+    ("enot-ulitka", 2.5),
+    ("belka-listochki", 2.609),
+    ("belka-shishka", 1.905),
+    ("belka-kartinka", 2.143),
+    ("belka-busy", 2.0),
+    ("belka-dyatel", 1.818),
+    ("yozh-blesk", 1.935),
+    ("yozh-gayki", 2.143),
+    ("yozh-chasy", 2.0),
+    ("yozh-girlyanda", 2.4),
+    ("yozh-truby", 2.069),
+    ("kot-puzyri", 2.727),
+    ("kot-frukty", 1.905),
+    ("kot-pirozhnye", 3.214),
+    ("kot-tort", 2.0),
+    ("kot-orkestr", 1.818),
+    ("drakonchik-tuchi", 2.857),
+    ("drakonchik-teni", 2.069),
+    ("drakonchik-ogonki", 2.222),
+    ("drakonchik-fonariki", 2.0),
+    ("drakonchik-salyut", 1.818),
+    ("lenivets-svetlyachki", 5.0),
+    ("lenivets-igrushki", 3.0),
+    ("lenivets-son", 5.455),
+    ("lenivets-busy", 4.737),
+    ("lenivets-zvyozdy", 5.714),
+];
+
+/// Коды всех игр: шесть аркад, за ними тридцать мини-игр.
+pub fn kody_igr() -> impl Iterator<Item = &'static str> {
+    let arkady = ARKADY.iter().map(|a| a.kod);
+    arkady.chain(IGRY.iter().map(|i| i.kod))
+}
+
+/// Через сколько секунд после начала вступления игры `kod` запускаются петли её музыки.
+pub fn osnova_cherez(kod: &str) -> f32 {
+    let arkada = ARKADY.iter().find(|a| a.kod == kod).map(|a| a.osnova_cherez);
+    let mini = || OSNOVA_MINI.iter().find(|m| m.0 == kod).map(|m| m.1);
+    // Все игры в списках есть, это проверяет тест.
+    arkada.or_else(mini).unwrap_or(2.0)
+}
+
+/// Замочек на игре, которая ещё закрыта: его рисует полка в домике.
+pub const ZAMOK: &str = "veshchi/zamochek.png";
+
+/// Картинка мини-игры для полки в домике: снимок самой игры, путь от `assets/arcades`.
+pub fn plitka_mini(kod: &str) -> String {
+    format!("{kod}/plitka.jpg")
+}
 
 /// Части музыки одной аркады: вступление, основа, два слоя, финал.
 pub const CHASTI_MUZYKI: [&str; 5] = ["vstuplenie", "osnova", "poluchaetsya", "pochti", "final"];
@@ -88,7 +146,8 @@ pub fn fayl_kukly(kukla: &str) -> String {
     format!("{papka}/{kukla}/kukla.json")
 }
 
-/// Все картинки из `assets/arcades`, которые рисуют сцены.
+/// Все картинки из `assets/arcades`, которые рисуют шесть аркад. Картинки мини-игр
+/// перечисляет `mini::oblik::kartinki`.
 pub const KARTINKI: &[&str] = &[
     "karusel/fon.jpg",
     "karusel/kolonna.png",

@@ -83,6 +83,9 @@ impl Holst for Ekran<'_> {
         self.hudozhnik.rect(x, y, w, h, tsvet(t));
     }
     fn kartinka(&mut self, k: &Kartinka) {
+        self.kartinka_po_uglam(k, &[k.tsvet; 4]);
+    }
+    fn kartinka_po_uglam(&mut self, k: &Kartinka, tsveta: &[Tsvet; 4]) {
         let Some(tekstura) = self
             .sklad
             .kartinki
@@ -94,13 +97,13 @@ impl Holst for Ekran<'_> {
         };
         let ugly = k.ugly(tekstura.height() / tekstura.width().max(1.0));
         let [u, v, w, h] = k.kusok;
-        let t = tsvet(k.tsvet);
         let vertices = ugly
             .iter()
             .zip([(u, v), (u + w, v), (u + w, v + h), (u, v + h)])
-            .map(|(&(x, y), (tu, tv))| {
+            .zip(tsveta)
+            .map(|((&(x, y), (tu, tv)), &t)| {
                 let (x, y) = self.hudozhnik.view().to_screen(x, y);
-                Vertex::new(x, y, 0.0, tu, tv, t)
+                Vertex::new(x, y, 0.0, tu, tv, tsvet(t))
             })
             .collect();
         draw_mesh(&Mesh {
