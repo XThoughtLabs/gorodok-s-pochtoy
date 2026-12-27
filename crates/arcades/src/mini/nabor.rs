@@ -29,6 +29,8 @@ pub struct Igra {
     /// Которая она в домике: от двух до шести. Первая это прежняя аркада.
     pub mesto: u8,
     pub nastroyka: Nastroyka,
+    /// Таблица «событие и звук» (`zvuki.json`).
+    pub zvuki: &'static str,
 }
 
 const fn oblast(x: i32, y: i32, w: i32, h: i32, oval: bool) -> Oblast {
@@ -187,13 +189,16 @@ const ZVYOZDY: dorozhka::Chisla = dorozhka::Chisla {
     ],
 };
 
-const fn igra(kod: &'static str, hozyain: &'static str, mesto: u8, nastroyka: Nastroyka) -> Igra {
-    Igra {
-        kod,
-        hozyain,
-        mesto,
-        nastroyka,
-    }
+macro_rules! igra {
+    ($kod:literal, $hozyain:literal, $mesto:literal, $nastroyka:expr) => {
+        Igra {
+            kod: $kod,
+            hozyain: $hozyain,
+            mesto: $mesto,
+            nastroyka: $nastroyka,
+            zvuki: include_str!(concat!("../../../../assets/arcades/", $kod, "/zvuki.json")),
+        }
+    };
 }
 
 use Nastroyka as N;
@@ -213,36 +218,36 @@ const fn povtori(predmetov: u8) -> Nastroyka {
 
 /// Все новые игры: по домикам, в домике по порядку.
 pub static IGRY: [Igra; 30] = [
-    igra("enot-teplitsa", "enot", 2, N::Protri(STEKLA)),
-    igra("enot-teni", "enot", 3, vyberi(6)),
-    igra("enot-babochki", "enot", 4, N::Pary),
-    igra("enot-urozhay", "enot", 5, schet(false)),
-    igra("enot-ulitka", "enot", 6, N::Dorozhka(SAD)),
-    igra("belka-listochki", "belka", 2, poymay(Polyot::Vniz, 3)),
-    igra("belka-shishka", "belka", 3, vyberi(7)),
-    igra("belka-kartinka", "belka", 4, N::Kartinka),
-    igra("belka-busy", "belka", 5, N::Uzor),
-    igra("belka-dyatel", "belka", 6, povtori(3)),
-    igra("yozh-blesk", "yozh", 2, N::Protri(MED)),
-    igra("yozh-gayki", "yozh", 3, N::Razlozhi),
-    igra("yozh-chasy", "yozh", 4, N::Kartinka),
-    igra("yozh-girlyanda", "yozh", 5, N::Uzor),
-    igra("yozh-truby", "yozh", 6, N::Dorozhka(TRUBY)),
-    igra("kot-puzyri", "kot", 2, poymay(Polyot::Vverh, 3)),
-    igra("kot-frukty", "kot", 3, N::Razlozhi),
-    igra("kot-pirozhnye", "kot", 4, N::Pary),
-    igra("kot-tort", "kot", 5, schet(false)),
-    igra("kot-orkestr", "kot", 6, povtori(4)),
-    igra("drakonchik-tuchi", "drakonchik", 2, N::Protri(NEBO)),
-    igra("drakonchik-teni", "drakonchik", 3, vyberi(5)),
-    igra("drakonchik-ogonki", "drakonchik", 4, N::Pary),
-    igra("drakonchik-fonariki", "drakonchik", 5, schet(true)),
-    igra("drakonchik-salyut", "drakonchik", 6, povtori(3)),
-    igra("lenivets-svetlyachki", "lenivets", 2, poymay(Polyot::Kruzhit, 1)),
-    igra("lenivets-igrushki", "lenivets", 3, N::Razlozhi),
-    igra("lenivets-son", "lenivets", 4, N::Kartinka),
-    igra("lenivets-busy", "lenivets", 5, N::Uzor),
-    igra("lenivets-zvyozdy", "lenivets", 6, N::Dorozhka(ZVYOZDY)),
+    igra!("enot-teplitsa", "enot", 2, N::Protri(STEKLA)),
+    igra!("enot-teni", "enot", 3, vyberi(6)),
+    igra!("enot-babochki", "enot", 4, N::Pary),
+    igra!("enot-urozhay", "enot", 5, schet(false)),
+    igra!("enot-ulitka", "enot", 6, N::Dorozhka(SAD)),
+    igra!("belka-listochki", "belka", 2, poymay(Polyot::Vniz, 3)),
+    igra!("belka-shishka", "belka", 3, vyberi(7)),
+    igra!("belka-kartinka", "belka", 4, N::Kartinka),
+    igra!("belka-busy", "belka", 5, N::Uzor),
+    igra!("belka-dyatel", "belka", 6, povtori(3)),
+    igra!("yozh-blesk", "yozh", 2, N::Protri(MED)),
+    igra!("yozh-gayki", "yozh", 3, N::Razlozhi),
+    igra!("yozh-chasy", "yozh", 4, N::Kartinka),
+    igra!("yozh-girlyanda", "yozh", 5, N::Uzor),
+    igra!("yozh-truby", "yozh", 6, N::Dorozhka(TRUBY)),
+    igra!("kot-puzyri", "kot", 2, poymay(Polyot::Vverh, 3)),
+    igra!("kot-frukty", "kot", 3, N::Razlozhi),
+    igra!("kot-pirozhnye", "kot", 4, N::Pary),
+    igra!("kot-tort", "kot", 5, schet(false)),
+    igra!("kot-orkestr", "kot", 6, povtori(4)),
+    igra!("drakonchik-tuchi", "drakonchik", 2, N::Protri(NEBO)),
+    igra!("drakonchik-teni", "drakonchik", 3, vyberi(5)),
+    igra!("drakonchik-ogonki", "drakonchik", 4, N::Pary),
+    igra!("drakonchik-fonariki", "drakonchik", 5, schet(true)),
+    igra!("drakonchik-salyut", "drakonchik", 6, povtori(3)),
+    igra!("lenivets-svetlyachki", "lenivets", 2, poymay(Polyot::Kruzhit, 1)),
+    igra!("lenivets-igrushki", "lenivets", 3, N::Razlozhi),
+    igra!("lenivets-son", "lenivets", 4, N::Kartinka),
+    igra!("lenivets-busy", "lenivets", 5, N::Uzor),
+    igra!("lenivets-zvyozdy", "lenivets", 6, N::Dorozhka(ZVYOZDY)),
 ];
 
 /// Игра жителя по её месту в домике, от двух до шести.

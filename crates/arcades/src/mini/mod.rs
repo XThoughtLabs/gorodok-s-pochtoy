@@ -62,8 +62,9 @@ pub const POLE_X: i32 = 815;
 const VSTUPLENIE: u32 = 30;
 /// Столько шагов радуется каждому кону.
 pub const RADOST: u32 = 120;
-/// Столько ошибок подряд до помощи.
+/// Столько ошибок подряд до помощи. Узоры самые трудные, там помощь сразу.
 const OSHIBOK_DO_POMOSHCHI: u8 = 2;
+const V_UZORE: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Faza {
@@ -87,6 +88,8 @@ pub struct Hod {
     pub muzyka: Muzyka,
     /// Ошибок с последнего верного действия.
     pub oshibok: u8,
+    /// После скольких приходит помощь.
+    do_pomoshchi: u8,
     pub pomoshchey: u32,
 }
 
@@ -97,7 +100,7 @@ impl Hod {
 
     /// Пора ли показывать ответ.
     pub fn pomoshch(&self) -> bool {
-        self.oshibok >= OSHIBOK_DO_POMOSHCHI
+        self.oshibok >= self.do_pomoshchi
     }
 
     /// Который это кон из трёх ступеней трудности, даже если конов больше.
@@ -142,7 +145,7 @@ impl Stol<'_> {
         self.hod.oshibok = self.hod.oshibok.saturating_add(1);
         let muzyka = self.hod.muzyka.promah();
         self.sobytiya.extend(muzyka);
-        if self.hod.oshibok == OSHIBOK_DO_POMOSHCHI {
+        if self.hod.oshibok == self.hod.do_pomoshchi {
             self.hod.pomoshchey += 1;
             self.sobytie(EV_POMOSHCH);
         }
@@ -264,6 +267,10 @@ impl Mini {
                 faza: Faza::NeNachata,
                 muzyka,
                 oshibok: 0,
+                do_pomoshchi: match igra.nastroyka {
+                    Nastroyka::Uzor => V_UZORE,
+                    _ => OSHIBOK_DO_POMOSHCHI,
+                },
                 pomoshchey: 0,
             },
             pole,

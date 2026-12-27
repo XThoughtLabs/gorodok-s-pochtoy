@@ -202,7 +202,7 @@ fn bez_rebyonka_igra_zhdyot() {
     }
 }
 
-/// Две ошибки подряд дают помощь один раз, верное действие её снимает.
+/// Две ошибки подряд (в узоре одна) дают помощь один раз.
 #[test]
 fn posle_dvuh_oshibok_prihodit_pomoshch() {
     for kod in [
@@ -213,7 +213,8 @@ fn posle_dvuh_oshibok_prihodit_pomoshch() {
         "belka-kartinka",
     ] {
         let mut r = Robot::novyy(po_kodu(kod).unwrap(), 9);
-        while r.igra.hod.oshibok < 2 {
+        let nado = if kod == "belka-busy" { 1 } else { 2 };
+        while r.igra.hod.oshibok < nado {
             if let Some(verno) = r.igra.hint() {
                 let tseli = r.igra.targets();
                 let nado = match kod {

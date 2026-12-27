@@ -24,7 +24,8 @@ pub use prank::CornerButton;
 #[cfg(test)]
 mod tests;
 
-use crate::arcade::Arcade;
+use crate::arcade::{Arcade, Play};
+use crate::circles::{Slot, GAMES};
 use crate::content::{self, Resident};
 use crate::day::{Life, Phase, Reward, Settings};
 use crate::lines::{self, Line, Speaker};
@@ -41,8 +42,8 @@ pub enum Scene {
     Title,
     Square,
     House(Resident),
-    /// Мини-аркада этого жителя.
-    Arcade(Resident),
+    /// Мини-игра.
+    Arcade(Play),
     /// Площадь вечером, когда гаснут окошки, и ночью.
     Evening,
     /// Альбом марок.
@@ -58,14 +59,17 @@ impl Scene {
             Scene::House(Resident::Lenivets) | Scene::Square | Scene::Evening => {
                 Some(content::AIR_EVENING)
             }
-            Scene::House(Resident::Enot) | Scene::Arcade(Resident::Enot) => {
-                Some(content::AIR_GARDEN)
-            }
+            Scene::House(Resident::Enot) => Some(content::AIR_GARDEN),
             Scene::House(Resident::Belka) => Some(content::AIR_PANTRY),
             Scene::House(Resident::Yozh) => Some(content::AIR_WORKSHOP),
-            Scene::House(Resident::Kot) | Scene::Arcade(Resident::Kot) => Some(content::AIR_BAKERY),
-            Scene::Arcade(Resident::Drakonchik) => Some(content::AIR_FLIGHT),
-            Scene::House(Resident::Drakonchik) | Scene::Arcade(_) | Scene::Album => None,
+            Scene::House(Resident::Kot) => Some(content::AIR_BAKERY),
+            Scene::Arcade(p) => match p.who {
+                Resident::Enot => Some(content::AIR_GARDEN),
+                Resident::Kot => Some(content::AIR_BAKERY),
+                Resident::Drakonchik => Some(content::AIR_FLIGHT),
+                _ => None,
+            },
+            Scene::House(Resident::Drakonchik) | Scene::Album => None,
         }
     }
 
@@ -74,7 +78,7 @@ impl Scene {
             Scene::Title => Command::Music(Some(content::MUSIC_TITLE)),
             Scene::Square => Command::Music(Some(content::MUSIC_SQUARE)),
             Scene::House(r) => Command::Music(Some(r.music())),
-            Scene::Arcade(r) => Command::ArcadeMusic(r),
+            Scene::Arcade(p) => Command::ArcadeMusic(p),
             Scene::Evening => Command::Music(Some(content::MUSIC_LULLABY)),
             Scene::Album => Command::Music(Some(content::MUSIC_ALBUM)),
         }
@@ -104,6 +108,9 @@ pub enum Input {
     Action(Action),
     /// Нажато свободное место площади.
     GoTo(Point),
+    /// Где сейчас палец, который ведут по экрану мини-игры; `None`, если его нет.
+    /// Оболочка шлёт это перед каждым шагом.
+    Finger(Option<(i32, i32)>),
     /// Где сейчас едущая тележка. Оболочка шлёт это перед каждым действием.
     CartAt(Point),
     Finished(Op, OpResult),
@@ -160,7 +167,7 @@ pub enum Command {
     /// Сменить музыку; `None` значит плавно убрать, в том числе музыку аркады.
     Music(Option<&'static str>),
     /// Музыка аркады: вступление, за ним мелодия из трёх слоёв.
-    ArcadeMusic(Resident),
+    ArcadeMusic(Play),
     /// Какие слои мелодии слышны: 0 один, 1 два, 2 все три.
     Layers(i32),
     /// Аркада пройдена: слои смолкают, звучит конец мелодии.
@@ -239,8 +246,10 @@ pub struct Game {
     task: Option<Task>,
     /// Задание, пройденное в этом доме, и его награда.
     done: Option<Reward>,
-    /// Хозяин зовёт в аркаду: её картинка в комнате.
+    /// Хозяин зовёт играть: в комнате картинка аркады или полка со всеми играми.
     ticket: bool,
+    /// Игру бросили на середине: в комнате сразу полка, здороваться и благодарить незачем.
+    back_to_shelf: bool,
     /// Сколько раз о ней уже напоминали.
     ticket_reminders: u32,
     /// Открытая аркада и события её начала, пока сцену не видно.
@@ -340,6 +349,7 @@ impl Game {
             task: None,
             done: None,
             ticket: false,
+            back_to_shelf: false,
             ticket_reminders: 0,
             arcade: None,
             first_events: Vec::new(),
@@ -414,7 +424,13 @@ impl Game {
             Scene::House(r) => {
                 let mut all = town::room_targets(r);
                 all.extend(self.task.iter().flat_map(Task::targets));
-                all.extend(self.ticket.then(|| town::ticket_target(r)));
+                if self.shelf() {
+                    // Полка закрывает середину комнаты.
+                    all.retain(|t| [town::DOOR, town::HOST].contains(&t.id));
+                    all.extend(town::shelf_targets());
+                } else if self.ticket {
+                    all.push(town::ticket_target(r));
+                }
                 all
             }
             Scene::Arcade(_) => self.arcade.iter().flat_map(Arcade::targets).collect(),
@@ -445,6 +461,20 @@ impl Game {
     /// Висит ли в комнате картинка аркады.
     pub fn ticket(&self) -> bool {
         self.ticket
+    }
+
+    /// Стоит ли в комнате полка с шестью играми. До полёта с письмом у Дракончика висит
+    /// одна картинка: этот полёт и есть задание.
+    pub fn shelf(&self) -> bool {
+        self.ticket && self.life.day.task.is_none()
+    }
+
+    /// Какая игра сейчас большая на полке: новая, а если её сегодня нет, то следующая
+    /// закрытая. У кого пройдены все, там последняя.
+    pub fn shelf_big(&self, r: Resident) -> (Play, Slot) {
+        let circles = &self.life.keep.circles;
+        let number = (circles.passed(r) + 1).min(GAMES);
+        (Play::new(r, number), circles.slot(r, number))
     }
 
     pub fn arcade(&self) -> Option<&Arcade> {
@@ -522,6 +552,11 @@ impl Game {
             Input::CartAt(p) => {
                 if self.moving.is_some() && p.x.is_finite() && p.y.is_finite() {
                     self.cart.at = p;
+                }
+            }
+            Input::Finger(at) => {
+                if let (Some(a), false) = (&mut self.arcade, self.paused) {
+                    a.finger(at.filter(|_| self.shown));
                 }
             }
             Input::Finished(op, result) => self.finished(op, result, &mut out),
@@ -630,8 +665,8 @@ impl Game {
             return;
         }
         self.clock += 1;
-        if let Scene::Arcade(r) = self.scene {
-            self.arcade_step(r, out);
+        if let Scene::Arcade(p) = self.scene {
+            self.arcade_step(p, out);
             return;
         }
         self.task_step(out);
@@ -670,7 +705,7 @@ impl Game {
             Scene::Title => self.say("golub-zastavka", None, out),
             Scene::Square => self.square_opened(out),
             Scene::House(r) => self.host_greets(r, out),
-            Scene::Arcade(r) => self.arcade_opened(r, out),
+            Scene::Arcade(p) => self.arcade_opened(p, out),
             Scene::Evening => self.say("lenivets-okoshki", None, out),
             Scene::Album => self.say("golub-albom", None, out),
         }
@@ -784,7 +819,7 @@ impl Game {
             }
             Scene::Square => self.act_on_square(id, before, out),
             Scene::House(r) => self.act_in_house(r, id, before, out),
-            Scene::Arcade(r) => self.act_in_arcade(r, id, out),
+            Scene::Arcade(p) => self.act_in_arcade(p, id, out),
             Scene::Evening => self.act_in_the_evening(id, out),
             Scene::Album => self.act_in_album(id, out),
         }
@@ -922,7 +957,9 @@ impl Game {
             self.failed_scene = Some(scene);
             match scene {
                 // Ленивец не открыл: окошки всё равно можно погасить.
-                Scene::House(r) | Scene::Arcade(r) if self.way_out(r) == Scene::Evening => {
+                Scene::House(r) | Scene::Arcade(Play { who: r, .. })
+                    if self.way_out(r) == Scene::Evening =>
+                {
                     self.open(Scene::Evening, out)
                 }
                 Scene::House(_) | Scene::Arcade(_) => {
@@ -980,13 +1017,14 @@ impl Game {
                 self.done = None;
                 self.life.leave();
             }
+            Scene::House(_) if self.back_to_shelf => self.ticket = true,
             // После полёта за искорками задание уже пройдено, второе не начинается.
-            Scene::House(r) if from == Scene::Arcade(r) && self.done.is_some() => {}
+            Scene::House(r) if from == Scene::Arcade(Play::first(r)) && self.done.is_some() => {}
             Scene::House(r) => {
                 self.done = None;
                 self.task = self.start_task(r);
             }
-            Scene::Arcade(r) => self.set_arcade(r),
+            Scene::Arcade(p) => self.set_arcade(p),
             Scene::Evening => self.lit = Resident::ALL.to_vec(),
             Scene::Album => {}
         }

@@ -2,6 +2,7 @@
 //!
 //! Все числа в точках холста 1920×1080. Точка тележки это середина низа колёс.
 
+use crate::circles::GAMES;
 use crate::content::Resident;
 use crate::day::Phase;
 use contract::{Shape, Target, TargetId, Trigger, CANVAS_H, CANVAS_W};
@@ -27,6 +28,8 @@ pub const DOOR: TargetId = TargetId(2);
 pub const HOST: TargetId = TargetId(3);
 /// Картинка аркады в комнате.
 pub const TICKET: TargetId = TargetId(4);
+/// Маленькие картинки на полке: за этим номером идут игры с первой по шестую.
+pub const SHELF: u32 = 300;
 /// Альбом марок на площади, кнопка «назад» и подарки внутри него.
 pub const ALBUM: TargetId = TargetId(6);
 pub const ALBUM_BACK: TargetId = TargetId(7);
@@ -220,6 +223,28 @@ pub fn ticket_target(r: Resident) -> Target {
         Resident::Drakonchik => (740, 690),
     };
     rect(TICKET, x, y, TICKET_SIZE.0, TICKET_SIZE.1)
+}
+
+/// Полка с шестью играми: сверху большая картинка, под ней все шесть в два ряда. Дверь
+/// и хозяин остаются по краям.
+pub const SHELF_BIG: (i32, i32, i32, i32) = (723, 84, 484, 374);
+const SHELF_SMALL: (i32, i32) = (250, 193);
+
+/// Место игры `number` на полке: левый верхний угол и размер.
+pub fn shelf_slot(number: u8) -> (i32, i32, i32, i32) {
+    let i = i32::from(number.clamp(1, GAMES) - 1);
+    let (w, h) = SHELF_SMALL;
+    (550 + 290 * (i % 3), 500 + 233 * (i / 3), w, h)
+}
+
+pub fn shelf_targets() -> Vec<Target> {
+    let (x, y, w, h) = SHELF_BIG;
+    let mut all = vec![rect(TICKET, x, y, w, h)];
+    all.extend((1..=GAMES).map(|n| {
+        let (x, y, w, h) = shelf_slot(n);
+        rect(TargetId(SHELF + u32::from(n)), x, y, w, h)
+    }));
+    all
 }
 
 /// Где тележка стоит в начале игры.

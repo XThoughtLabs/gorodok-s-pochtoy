@@ -33,11 +33,19 @@ impl Game {
     fn request(&self, r: Resident) -> String {
         match r {
             Resident::Yozh => format!("yozh-prosba-{}", REPAIRS[self.repair()].0),
+            // Без письма Дракончик не просит о помощи, а зовёт полетать.
+            Resident::Drakonchik if self.life.day.task.is_some_and(|t| !t.letter) => {
+                "drakonchik-poigraem".to_string()
+            }
             _ => format!("{}-prosba", r.code()),
         }
     }
 
     pub(super) fn host_greets(&mut self, r: Resident, out: &mut Vec<Command>) {
+        if std::mem::take(&mut self.back_to_shelf) {
+            // Полка уже стоит, выбирать можно молча.
+            return;
+        }
         if self.done.is_some() {
             // Вернулись из полёта с искорками.
             self.thank(r, out);
@@ -46,11 +54,11 @@ impl Game {
         if r == Resident::Lenivets {
             // Вечером: сначала можно пройти по подушкам, а можно сразу к окошкам.
             self.say("lenivets-vstrecha", None, out);
-            self.then_show("lenivets-poigraem", Cue::Ticket);
+            self.then_show(&self.invitation(r), Cue::Ticket);
             return;
         }
         let started = self.life.day.task;
-        if self.came_from == Scene::Arcade(r) {
+        if self.came_from == Scene::Arcade(Play::first(r)) {
             // Полёт прервали: здороваться второй раз незачем.
         } else if started.is_some_and(|t| t.letter) {
             self.sound(content::LETTER_OPENED, out);
@@ -80,11 +88,15 @@ impl Game {
         if !self.pointing {
             return None;
         }
-        match &self.task {
-            Some(t) if t.status() == Status::Running => t.hint(),
+        if let Some(t) = self.task.as_ref().filter(|t| t.status() == Status::Running) {
+            return t.hint();
+        }
+        match self.scene {
             // Об игре по желанию рука напоминает один раз, потом показывает на дверь.
-            _ if self.ticket && (self.life.day.task.is_some() || self.ticket_reminders == 1) => {
-                Some(town::TICKET)
+            _ if self.ticket && self.life.day.task.is_some() => Some(town::TICKET),
+            Scene::House(r) if self.shelf() && self.ticket_reminders == 1 => {
+                let locked = self.shelf_big(r).1 == Slot::Locked;
+                Some(if locked { town::DOOR } else { town::TICKET })
             }
             _ => Some(town::DOOR),
         }
@@ -143,7 +155,12 @@ impl Game {
                 self.pokes = before;
                 self.poke(Speaker::Resident(r), r.note(), None, out);
             }
-            town::TICKET => self.open(Scene::Arcade(r), out),
+            town::TICKET if !self.shelf() => self.open(Scene::Arcade(Play::first(r)), out),
+            town::TICKET => self.act_on_shelf(self.shelf_big(r).0, id, out),
+            TargetId(n) if self.shelf() => {
+                let number = n.saturating_sub(town::SHELF) as u8;
+                self.act_on_shelf(Play::new(r, number), id, out);
+            }
             _ => self.play(Action::Target(id), out),
         }
     }
@@ -294,6 +311,26 @@ impl Game {
             out.push(Command::Music(Some(content::MUSIC_REWARD)));
             self.then_show("golub-marka", Cue::Stamp(r));
         }
-        self.then_show(&format!("{}-poigraem", r.code()), Cue::Ticket);
+        self.then_show(&self.invitation(r), Cue::Ticket);
+    }
+
+    /// Чем хозяин зовёт к полке: в новую игру, а если её сегодня нет, то к друзьям.
+    fn invitation(&self, r: Resident) -> String {
+        match self.shelf_big(r) {
+            (_, Slot::Locked) => format!("{}-druzya", r.code()),
+            (p, _) => p.invites(),
+        }
+    }
+
+    /// Нажата картинка на полке.
+    fn act_on_shelf(&mut self, p: Play, id: TargetId, out: &mut Vec<Command>) {
+        if self.life.keep.circles.can_play(p.who, p.number) {
+            self.open(Scene::Arcade(p), out);
+            return;
+        }
+        // Закрытая качается, а хозяин говорит, как её открыть.
+        out.push(Command::React(Actor::Thing(id)));
+        self.sound(content::NOT_NOW, out);
+        self.say_once(&format!("{}-druzya", p.who.code()), out);
     }
 }

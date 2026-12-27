@@ -1,7 +1,7 @@
 //! Проверки ядра: пробежки по игре с оболочкой, которая отвечает сразу.
 
 use super::*;
-use crate::arcade;
+use crate::arcade::{self, Rules};
 use crate::day::{self, Channel, Day, Keep, LOUDEST};
 use crate::prank::{self, State};
 use crate::tasks;
@@ -212,7 +212,38 @@ impl Shell {
     /// Проходит открытую аркаду и уходит с похвалы. `style`: 0 ребёнок нажимает, что
     /// просят; 1 не нажимает ничего; дальше нажимает что попало и всё чаще ошибается.
     fn play_arcade(&mut self, style: u32) {
+        self.finish_arcade(style);
+        self.steps(arcade::PRAISE_AT_LEAST);
+        self.tap(arcade::LEAVE);
+        assert!(!matches!(self.game.scene(), Scene::Arcade(_)));
+    }
+
+    /// Ведёт палец по дороге, которую показывает рука.
+    fn drag(&mut self, way: &[(i32, i32)]) {
+        let mut at = way[0];
+        for &(x, y) in way {
+            while at != (x, y) {
+                at.0 += (x - at.0).clamp(-20, 20);
+                at.1 += (y - at.1).clamp(-20, 20);
+                self.send(Input::Finger(Some(at)));
+                self.steps(1);
+            }
+        }
+        self.send(Input::Finger(None));
+    }
+
+    fn finish_arcade(&mut self, style: u32) {
         let mut rng = Xorshift32::new(style + 5);
+        // Новые игры ждут ребёнка сколько угодно, поэтому совсем не нажимать в них нельзя.
+        let Scene::Arcade(play) = self.game.scene() else {
+            panic!("аркада не открыта");
+        };
+        let style = if play.mini().is_some() && style == 1 {
+            self.steps(3 * arcade::QUIET);
+            0
+        } else {
+            style
+        };
         for i in 0..60 * 60 * 10 {
             let a = self.game.arcade().expect("нет аркады");
             if a.praise().is_some() {
@@ -221,8 +252,15 @@ impl Shell {
             let wanted = a.wanted();
             let mut wrong = a.targets();
             wrong.retain(|t| t.id != arcade::BACK && Some(t.id) != wanted);
+            if let (Some(arcades::mini::POLYANA), Rules::Mini(m)) = (wanted, a.rules()) {
+                let way = m.ruka();
+                self.drag(&way);
+                continue;
+            }
+            // Когда новая игра показывает ответ рукой, ребёнок её слушает.
+            let helped = matches!(a.rules(), Rules::Mini(m) if m.hod.pomoshch());
             if style != 1 && i % 25 == 0 {
-                let miss = !wrong.is_empty() && rng.below(6) < style;
+                let miss = !helped && !wrong.is_empty() && rng.below(6) < style;
                 let id = match miss {
                     true => Some(wrong[rng.below(wrong.len() as u32) as usize].id),
                     false => wanted,
@@ -233,9 +271,8 @@ impl Shell {
             }
             self.steps(1);
         }
-        self.steps(arcade::PRAISE_AT_LEAST);
-        self.tap(arcade::LEAVE);
-        assert!(!matches!(self.game.scene(), Scene::Arcade(_)));
+        let a = self.game.arcade().expect("нет аркады");
+        assert!(a.praise().is_some(), "{play:?} не кончается");
     }
 
     /// Проживает один день: письма, гулянье, ворчание, долгая тишина в каждом месте.
@@ -290,7 +327,7 @@ impl Shell {
         }
     }
 
-    /// Вечер у Ленивца: через день по подушкам, потом гаснут окошки и всходит луна.
+    /// Вечер у Ленивца: сначала игра, потом гаснут окошки и всходит луна.
     fn evening(&mut self, n: usize) {
         if self.moving.is_some() {
             self.arrive();
@@ -299,12 +336,7 @@ impl Shell {
         assert!(self.moving.is_none(), "вечером ждёт один Ленивец");
         self.visit(Resident::Lenivets);
         self.steps(3 * HINT);
-        if n.is_multiple_of(2) {
-            self.tap(town::TICKET);
-            self.play_arcade(n as u32 / 2 % 6);
-        } else {
-            self.tap(town::DOOR);
-        }
+        self.play_from_the_shelf(Resident::Lenivets, n);
         assert_eq!(self.game.scene(), Scene::Evening);
         for left in (0..6).rev() {
             self.steps(HINT);
@@ -350,15 +382,30 @@ impl Shell {
         }
         self.solve(step as u32 % 4);
         self.steps(3 * HINT);
-        assert!(self.game.ticket(), "{r:?} не зовёт играть");
-        if !step.is_multiple_of(3) {
-            self.tap(town::TICKET);
-            self.play_arcade(self.log.len() as u32 % 6);
-            assert_eq!(self.game.scene(), Scene::Square);
-            return;
-        }
-        self.tap(town::DOOR);
+        assert!(self.game.shelf(), "{r:?} не зовёт играть");
+        self.play_from_the_shelf(r, step);
         assert_eq!(self.game.scene(), Scene::Square);
+    }
+
+    /// Нажимает на большую картинку полки, а если она закрыта, то потом на маленькую.
+    /// Каждый пятый раз сразу уходит.
+    fn play_from_the_shelf(&mut self, r: Resident, step: usize) {
+        let (big, slot) = self.game.shelf_big(r);
+        if slot == Slot::Locked {
+            self.tap(town::TICKET);
+            assert_eq!(self.game.scene(), Scene::House(r), "закрытая игра открылась");
+        }
+        if !step.is_multiple_of(5) {
+            // Последняя из маленьких закрыта, и тогда ребёнок уходит в дверь.
+            let small = TargetId(town::SHELF + 1 + step as u32 % u32::from(big.number));
+            self.tap(if slot == Slot::Locked { small } else { town::TICKET });
+        }
+        if matches!(self.game.scene(), Scene::Arcade(_)) {
+            self.play_arcade(self.log.len() as u32 % 6);
+        }
+        if matches!(self.game.scene(), Scene::House(_)) {
+            self.tap(town::DOOR);
+        }
     }
 
     fn last_move(&self) -> Op {
@@ -493,7 +540,7 @@ fn wheels_steps_and_the_air_follow_what_is_on_the_screen() {
 
     let used = |evening| {
         let houses = Resident::ALL.map(Scene::House);
-        let arcades = Resident::ALL.map(Scene::Arcade);
+        let arcades = Resident::ALL.map(|r| Scene::Arcade(Play::first(r)));
         let rest = [Scene::Title, Scene::Square, Scene::Evening, Scene::Album];
         let all = houses.into_iter().chain(arcades).chain(rest);
         all.filter_map(move |s| s.air(evening)).collect::<Vec<_>>()
@@ -708,7 +755,7 @@ fn every_hero_grumbles_after_three_taps_in_turn() {
 }
 
 /// Фразы, которым место в игре ещё не найдено. В полной версии список пуст.
-const NO_PLACE_YET: &[&str] = &[];
+const NO_PLACE_YET: &[&str] = &["golub-krug", "golub-fonarik", "golub-krug-lenivets"];
 
 /// Все реплики, которые прозвучали в пробежке по всем местам игры за много дней.
 fn everything_said() -> std::collections::BTreeSet<&'static str> {
@@ -733,7 +780,33 @@ fn everything_said() -> std::collections::BTreeSet<&'static str> {
         s = Shell::new(Some(kept));
         s.steps(2 * TITLE_HINT);
     }
+    // И все игры подряд, то ловко, то с ошибками, то с долгой тишиной.
+    for p in Play::all() {
+        for style in 0..5 {
+            said.extend(alone(p, style).lines());
+        }
+    }
     said
+}
+
+/// Одна игра с полки от начала до конца. Взрослый открыл их все.
+fn alone(p: Play, style: u32) -> Shell {
+    let mut kept = free_play();
+    kept.life.keep.circles.open_all = true;
+    if p.who == Resident::Lenivets {
+        kept.life.day = at_sunset().life.day;
+    }
+    let mut s = Shell::new(Some(kept));
+    s.tap(town::PLAY);
+    s.visit(p.who);
+    if s.game.life().day.task.is_some() {
+        s.solve(0);
+    }
+    s.log.clear();
+    s.tap(TargetId(town::SHELF + u32::from(p.number)));
+    assert_eq!(s.game.scene(), Scene::Arcade(p));
+    s.play_arcade(style);
+    s
 }
 
 #[test]
@@ -1145,7 +1218,11 @@ fn letter_goes_to(to: Resident) {
     s.log.clear();
     s.solve(0);
     let lines = s.lines();
-    let invites = format!("{who}-poigraem");
+    // Полёт Дракончика это и есть его первая игра, поэтому он сразу посылает к друзьям.
+    let invites = match to {
+        Resident::Drakonchik => format!("{who}-druzya"),
+        _ => format!("{who}-poigraem"),
+    };
     assert_eq!(lines[lines.len() - 2..], ["golub-marka-1", &invites]);
     assert!(s.log.contains(&Command::React(Actor::Ticket)));
     assert!(s.log.contains(&Command::React(Actor::Stamp(to))));
@@ -1411,22 +1488,109 @@ fn arcade_for_fun_counts_nothing_and_leads_to_the_square() {
         let mut s = invited(r);
         let before = s.game.life().clone();
         assert_eq!(before.day.games, 1);
-        s.tap(town::TICKET);
-        assert_eq!(s.game.scene(), Scene::Arcade(r));
+        s.tap(TargetId(town::SHELF + 1));
+        assert_eq!(s.game.scene(), Scene::Arcade(Play::first(r)));
         assert!(!s.game.arcade().unwrap().task);
         s.play_arcade(0);
         assert_eq!(s.game.scene(), Scene::Square);
-        assert_eq!(s.game.life().keep, before.keep, "{r:?}");
+        let mut keep = before.keep;
+        assert_eq!(keep.circles.pass(r, 1), r != Resident::Drakonchik);
+        assert_eq!(s.game.life().keep, keep, "{r:?}");
         assert_eq!(s.game.life().day.games, 1);
         // Музыка: вступление, слои, конец.
         let at = |c: &Command| s.log.iter().position(|x| x == c).expect("нет музыки");
-        let begin = at(&Command::ArcadeMusic(r));
+        let begin = at(&Command::ArcadeMusic(Play::first(r)));
         assert!(begin < at(&Command::Layers(2)) && at(&Command::Layers(2)) < at(&Command::Finale));
         let lines = s.lines();
-        let konets = format!("{}-konets", arcade::lines_of(r));
+        let konets = format!("{}-konets", Play::first(r).lines());
         assert!(lines.iter().any(|l| l.starts_with(&konets)), "{lines:?}");
         assert!(!lines.iter().any(|l| l.ends_with("-spasibo-1")));
     }
+}
+
+/// Дом, где первый круг пройден и ждёт вторая игра.
+fn second_circle(r: Resident) -> Shell {
+    let mut kept = free_play();
+    kept.life.keep.circles.open_next();
+    let mut s = Shell::new(Some(kept));
+    s.tap(town::PLAY);
+    s.visit(r);
+    s.solve(0);
+    s.log.clear();
+    s
+}
+
+fn small(number: u8) -> TargetId {
+    TargetId(town::SHELF + u32::from(number))
+}
+
+#[test]
+fn shelf_opens_the_next_game_only_after_all_the_friends() {
+    let r = Resident::Enot;
+    let mut s = second_circle(r);
+    assert_eq!(s.game.shelf_big(r), (Play::new(r, 2), Slot::New));
+    contract::check_targets(&s.game.targets()).unwrap();
+    s.tap(town::TICKET);
+    assert_eq!(s.game.scene(), Scene::Arcade(Play::new(r, 2)));
+    s.play_arcade(0);
+    assert_eq!(s.game.scene(), Scene::Square);
+    assert_eq!(s.lines().last(), Some(&"enot-druzya"));
+    let kept = s.saved.last().unwrap();
+    assert_eq!(kept.life.keep.circles.passed(r), 2, "пройденное записано");
+    // Третья закрыта, пока вторые не пройдены у всех, а первые две можно повторять.
+    s.visit(r);
+    s.solve(0);
+    assert_eq!(s.game.shelf_big(r), (Play::new(r, 3), Slot::Locked));
+    for locked in [town::TICKET, small(3), small(6)] {
+        s.log.clear();
+        s.tap(locked);
+        assert_eq!(s.game.scene(), Scene::House(r));
+        assert_eq!(s.lines(), ["enot-druzya"]);
+        let shakes = Command::React(Actor::Thing(locked));
+        assert!(s.log.contains(&shakes));
+    }
+    s.steps(HINT);
+    s.steps(HINT);
+    assert_eq!(s.game.hint(), Some(town::DOOR), "рука на закрытую не зовёт");
+    s.tap(small(2));
+    s.play_arcade(0);
+    assert_eq!(s.game.life().keep.circles.passed(r), 2);
+}
+
+#[test]
+fn game_left_half_way_can_be_chosen_again_at_once() {
+    let r = Resident::Kot;
+    let mut s = second_circle(r);
+    for left in 1..=3 {
+        s.tap(town::TICKET);
+        assert_eq!(s.game.hint(), None);
+        s.steps(300);
+        s.log.clear();
+        s.tap(arcade::BACK);
+        assert_eq!(s.game.scene(), Scene::House(r));
+        assert!(s.game.shelf(), "после {left} раза полка на месте");
+        let none: [&str; 0] = [];
+        assert_eq!(s.lines(), none, "здороваться незачем");
+        assert_eq!(s.game.life().keep.circles.passed(r), 1);
+    }
+    // После третьего раза рука показывает каждый шаг.
+    s.tap(town::TICKET);
+    s.steps(200);
+    assert!(s.game.hint().is_some());
+    s.play_arcade(0);
+    assert_eq!(s.game.life().keep.circles.passed(r), 2);
+}
+
+#[test]
+fn replay_leads_back_to_the_shelf_while_the_new_game_waits() {
+    let r = Resident::Belka;
+    let mut s = second_circle(r);
+    s.tap(small(1));
+    s.play_arcade(0);
+    assert_eq!(s.game.scene(), Scene::House(r));
+    assert_eq!(s.game.shelf_big(r).1, Slot::New);
+    s.tap(town::DOOR);
+    assert_eq!(s.game.scene(), Scene::Square);
 }
 
 #[test]
@@ -1461,7 +1625,7 @@ fn flight_left_half_way_comes_back_to_the_room_and_begins_anew() {
     assert_eq!(s.game.scene(), Scene::House(to));
     assert_eq!(s.lines(), ["drakonchik-prosba-2"], "здороваться незачем");
     assert!(s.game.ticket());
-    assert_eq!(*s.game.life(), started);
+    assert_eq!(s.game.life().day, started.day);
     // Закрыли посреди полёта: снова комната с письмом, и полёт тот же.
     s.tap(town::TICKET);
     s.steps(600);
@@ -1484,7 +1648,7 @@ fn arcade_that_did_not_open_leads_to_the_square_and_keeps_the_reward() {
     let mut s = letters_day(to);
     bring_letter(&mut s);
     s.solve(0);
-    s.fail_scene = Some(Scene::Arcade(to));
+    s.fail_scene = Some(Scene::Arcade(Play::first(to)));
     s.log.clear();
     s.tap(town::TICKET);
     assert_eq!(s.game.scene(), Scene::Square);
@@ -1510,9 +1674,11 @@ fn last_count_is_finished_before_the_last_words() {
     assert_eq!(s.lines().last(), Some(&"belka-schet-5"));
     s.hush();
     assert_eq!(s.lines().last(), Some(&"belka-oreh-konets"));
+    s.hush();
+    assert_eq!(s.lines().last(), Some(&"belka-druzya"));
     // Похвала кончается сама, но хозяин договаривает.
     s.steps(2 * arcade::PRAISE_AT_MOST);
-    assert_eq!(s.game.scene(), Scene::Arcade(Resident::Belka));
+    assert_eq!(s.game.scene(), Scene::Arcade(Play::first(Resident::Belka)));
     s.hush();
     s.steps(1);
     assert_eq!(s.game.scene(), Scene::Square);
@@ -1547,7 +1713,7 @@ fn arcade_stands_still_while_the_game_is_paused() {
     assert!(s.game.targets().is_empty());
     s.send(Input::Resume);
     assert_eq!(s.game.arcade().unwrap().seconds(), before);
-    assert_eq!(s.game.scene(), Scene::Arcade(Resident::Yozh));
+    assert_eq!(s.game.scene(), Scene::Arcade(Play::first(Resident::Yozh)));
 }
 
 /// Дом с заданием, где каждая реплика длится столько, сколько её запись.
@@ -2158,9 +2324,13 @@ fn evening_arcade_is_offered_once_and_is_not_counted() {
     s.visit(Resident::Lenivets);
     assert_eq!(s.lines()[s.lines().len() - 1], "lenivets-poigraem");
     s.tap(town::TICKET);
-    assert_eq!(s.game.scene(), Scene::Arcade(Resident::Lenivets));
+    assert_eq!(s.game.scene(), Scene::Arcade(Play::first(Resident::Lenivets)));
     assert_eq!(s.game.life().day.games, 3);
     s.tap(arcade::BACK);
+    assert_eq!(s.game.scene(), Scene::House(Resident::Lenivets));
+    assert!(s.game.shelf(), "брошенную игру можно начать снова");
+    s.tap(town::TICKET);
+    s.play_arcade(0);
     assert_eq!(s.game.scene(), Scene::Evening);
     assert_eq!(s.game.life().day.phase, Phase::Evening);
 }

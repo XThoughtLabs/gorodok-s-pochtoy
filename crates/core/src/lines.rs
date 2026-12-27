@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn table_is_read_and_codes_do_not_repeat() {
-        assert_eq!(all().len(), 232);
+        assert_eq!(all().len(), 367);
         let codes: HashSet<_> = all().iter().map(|l| &l.code).collect();
         assert_eq!(codes.len(), all().len());
     }
