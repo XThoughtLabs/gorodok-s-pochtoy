@@ -7,6 +7,7 @@
 
 pub mod chisla;
 pub mod karusel;
+pub mod mini;
 pub mod muzyka;
 pub mod orehopad;
 pub mod pirozhki;
