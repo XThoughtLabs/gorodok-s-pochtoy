@@ -15,4 +15,6 @@
 | `assets/data/lines.json` | слова героев | написаны для этой игры | Apache 2.0, см. `assets/LICENSE` |
 | `assets/manifest.json` | список файлов игры | пишет инструмент `podgotovka` | Apache 2.0, см. `assets/LICENSE` |
 
+Значок игры с голубем (`crates/app/znachok`, `crates/app/res`) нарисован для этой игры, условия те же: Apache 2.0.
+
 Буквы на марках заставки (`assets/zastavka/marki.png`) сделаны шрифтом [Nunito](https://github.com/googlefonts/nunito) (лицензия SIL Open Font 1.1) и лежат картинкой. Сам шрифт лежит в `assets/shrift` для настроек взрослого и чисел в альбоме.

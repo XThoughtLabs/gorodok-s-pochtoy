@@ -18,6 +18,21 @@
         }
     }
 
+    // Since Android 11 the engine only draws under the bars of the system and leaves them on the
+    // screen. While the bottom bar is seen, one swipe from the edge throws the child out of the
+    // game. A hidden bar only shows itself for a moment. The system brings the bars back with
+    // its own windows, so they are hidden every time the game is in front again.
+    @Override
+    public void onWindowFocusChanged(boolean inFront) {
+        super.onWindowFocusChanged(inFront);
+        if (inFront && Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController bars = getWindow().getInsetsController();
+            bars.setSystemBarsBehavior(
+                    android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.systemBars());
+        }
+    }
+
     // Updates over the internet. The game calls these from its own thread.
     private final gorodok.update.Fetch updateFetch = new gorodok.update.Fetch();
     private final gorodok.update.Install updateInstall = new gorodok.update.Install(this);

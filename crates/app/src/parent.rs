@@ -341,6 +341,11 @@ impl Parent {
         self.is_open().then(|| self.close(None))
     }
 
+    /// Кнопку больше не держат: палец мог уйти, пока игра стояла на паузе.
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
     fn ask(&mut self, goal: Goal) {
         self.held = None;
         self.layer = Layer::Puzzle {

@@ -44,7 +44,7 @@ use kit::sound::{Sounds, Volumes};
 use kit::wav;
 use macroquad::color::Color;
 use macroquad::miniquad;
-use macroquad::texture::Texture2D;
+use macroquad::texture::{Image, Texture2D};
 use macroquad::window::{clear_background, next_frame, Conf};
 use motion::{Reactions, Ride, Slides};
 use parent::Decision;
@@ -73,6 +73,7 @@ const STATUS_EVERY_STEPS: u64 = 600;
 fn conf() -> Conf {
     Conf {
         window_title: "Городок с почтой".to_string(),
+        icon: Some(icon()),
         window_width: 1280,
         window_height: 720,
         high_dpi: true,
@@ -87,7 +88,20 @@ fn conf() -> Conf {
             blocking_event_loop: cfg!(target_os = "android"),
             ..Default::default()
         },
-        ..Default::default()
+    }
+}
+
+/// Значок окна. Значок самой программы вкладывает `build.rs`, на Android он в папке `res`.
+fn icon() -> miniquad::conf::Icon {
+    fn read<const N: usize>(png: &[u8]) -> [u8; N] {
+        let image = Image::from_file_with_format(png, None);
+        let bytes = image.expect("значок цел, есть тест").bytes;
+        bytes.try_into().expect("размер верный, есть тест")
+    }
+    miniquad::conf::Icon {
+        small: read(include_bytes!("../znachok/16.png")),
+        medium: read(include_bytes!("../znachok/32.png")),
+        big: read(include_bytes!("../znachok/64.png")),
     }
 }
 
@@ -584,6 +598,12 @@ impl Shell {
                 taken
             }
             RawInput::Cancel { pointer } => self.parent.cancel(pointer),
+            // Окно установки ставит игру на паузу. Взрослый вернётся в настройки и увидит,
+            // чем кончилось.
+            RawInput::Paused if self.updates.as_ref().is_some_and(Updates::installing) => {
+                self.parent.release();
+                false
+            }
             // Свёрнутая игра не должна вернуться к ребёнку с открытыми настройками.
             RawInput::Paused => {
                 if let Some(d) = self.parent.dismiss() {
@@ -1490,6 +1510,11 @@ mod asset_tests {
     }
 
     /// Android ставит новую версию поверх прежней, только если её номер больше.
+    #[test]
+    fn icon_is_whole() {
+        super::icon();
+    }
+
     #[test]
     fn version_is_the_same_everywhere() {
         let own = crate::update::Version::own();

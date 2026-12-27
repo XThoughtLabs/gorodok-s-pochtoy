@@ -278,6 +278,11 @@ impl<P: Port> Updates<P> {
         }
     }
 
+    /// Систему попросили поставить новую версию, ответа ещё нет.
+    pub fn installing(&self) -> bool {
+        matches!(self.work, Work::Installing(_))
+    }
+
     /// Взрослый нажал большую кнопку.
     pub fn press(&mut self) {
         match (self.offered(), self.ready) {
@@ -425,7 +430,7 @@ impl<P: Port> Updates<P> {
     /// Игра снова на экране: окно установки закрыто. Система либо ещё ставит, либо отвечает
     /// отказом, либо молчит. Если молчит, кнопка «Обновить» вернётся сама.
     pub fn resumed(&mut self) {
-        if matches!(self.work, Work::Installing(_)) {
+        if self.installing() {
             self.silence = Some(ANSWER_WITHIN);
         }
     }
@@ -809,6 +814,7 @@ mod tests {
             [d.join("obnovlenie/gorodok-1.1.apk")]
         );
         assert_eq!(u.offered(), Offered::Wait);
+        assert!(u.installing());
         u.press();
         assert_eq!(line.0.borrow().stolen.len(), 1, "второе нажатие не мешает");
         line.0.borrow_mut().installed = Installed::No;
