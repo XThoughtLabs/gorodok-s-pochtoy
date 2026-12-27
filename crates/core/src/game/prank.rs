@@ -3,39 +3,57 @@
 use super::*;
 use crate::prank::State;
 
+/// Кнопка «Иди в угут». Она на площади всегда.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CornerButton {
+    /// Кто-то нашалил и ждёт: кнопка зовёт.
+    Calls,
+    /// Никто не ждёт, но нажать можно.
+    Ready,
+    /// Ещё говорят, или житель уже наказан: нажатая, она только качается.
+    Busy,
+}
+
 impl Game {
     /// Проказа, которая идёт на площади.
     pub fn prank(&self) -> Option<&Prank> {
         self.prank.as_ref()
     }
 
-    /// Кнопка «Иди в угут»: `None`, если её нет, `true`, если её можно нажать. Пока письмо в
-    /// тележке, на её месте висит конверт.
-    pub fn corner_button(&self) -> Option<bool> {
-        if matches!(self.life.day.phase, Phase::Road(_)) {
+    /// Кнопка «Иди в угут»: `None`, если её нет. Пока письмо в тележке, на её месте висит
+    /// конверт.
+    pub fn corner_button(&self) -> Option<CornerButton> {
+        if self.scene != Scene::Square || matches!(self.life.day.phase, Phase::Road(_)) {
             return None;
         }
-        self.prank.as_ref()?.button()
+        let free = |p: &Prank| p.innocent() || p.scolded().is_some();
+        Some(match &self.prank {
+            Some(p) if p.calls() => CornerButton::Calls,
+            Some(p) if !free(p) => CornerButton::Busy,
+            _ if self.speech.mandatory() => CornerButton::Busy,
+            _ => CornerButton::Ready,
+        })
     }
 
     /// Житель шалит, идёт или сидит в углу: ребёнок смотрит, торопить его незачем.
     pub(super) fn prank_plays(&self) -> bool {
         let here = self.scene == Scene::Square && !matches!(self.life.day.phase, Phase::Road(_));
-        here && self.prank.is_some() && self.corner_button() != Some(true)
+        here && self.prank.as_ref().is_some_and(|p| !p.calls())
     }
 
     /// Ребёнок занялся другим: время проказы стоит, её слова обрываются и потом прозвучат
-    /// заново.
+    /// заново. Ответ того, кто не шалил, не повторяется.
     pub(super) fn prank_waits(&mut self, out: &mut Vec<Command>) {
         if let Some(p) = &mut self.prank {
             p.leave();
-            out.extend(self.speech.drop_mandatory().map(Command::Cancel));
         }
+        out.extend(self.speech.drop_mandatory().map(Command::Cancel));
     }
 
     /// Наступил вечер или новый день: житель тихо оказывается дома.
     pub(super) fn prank_cancelled(&mut self, out: &mut Vec<Command>) {
-        if self.life.day.prank.is_none() && self.prank.is_some() {
+        let now = self.life.day.prank;
+        if self.prank.as_ref().is_some_and(|p| now != Some(p.who())) {
             self.prank_waits(out);
             let quiet = self.prank.take().map(|p| p.state()) == Some(State::InCorner);
             if quiet && self.scene == Scene::Square && self.opening.is_none() {
@@ -93,12 +111,13 @@ impl Game {
         self.prank_goes(next, out);
     }
 
-    /// Жребий выпал, и на площади всё сказано: житель выходит шалить.
+    /// Жребий выпал, и голубь всё рассказал: житель выходит шалить. Просьбу выбрать письмо
+    /// он не дожидается, иначе ребёнок уехал бы раньше, чем его увидит.
     fn prank_begins(&mut self, out: &mut Vec<Command>) {
-        let Some(who) = self.life.day.prank.filter(|_| !self.life.day.pranked) else {
+        let Some(who) = self.life.prank_due() else {
             return;
         };
-        if !self.speech.quiet() || self.moving.is_some() || self.entering.is_some() {
+        if !self.speech.told() || self.moving.is_some() || self.entering.is_some() {
             return;
         }
         self.life.prank_begins();
@@ -146,6 +165,11 @@ impl Game {
             State::Oops => vec![format!("{who}-oy")],
             _ => return,
         };
+        self.say_in_turn(&codes, out);
+    }
+
+    /// Одна запись из нескольких реплик подряд.
+    fn say_in_turn(&mut self, codes: &[String], out: &mut Vec<Command>) {
         let talk = Talk {
             lines: codes.iter().filter_map(|c| lines::line(c)).collect(),
             instead: None,
@@ -154,17 +178,19 @@ impl Game {
         out.extend(self.speech.say(talk).map(Command::Cancel));
     }
 
-    /// Кнопка нажата. Пока звучит пара, она только качается.
+    /// Кнопка нажата. Кто шалит, возражает, а после второго раза идёт в угол. Если никто не
+    /// шалит, отвечает тот, чей дом ближе к тележке, и остаётся где был.
     pub(super) fn press_corner(&mut self, out: &mut Vec<Command>) {
-        let next = match self.prank.as_ref().map(Prank::state) {
-            Some(State::Waits) => State::FirstPair,
-            Some(State::Objected) => State::SecondPair,
-            _ => {
-                out.push(Command::React(Actor::CornerButton));
-                self.sound(content::NOT_NOW, out);
-                return;
-            }
-        };
-        self.prank_goes(next, out);
+        if self.corner_button() == Some(CornerButton::Busy) {
+            out.push(Command::React(Actor::CornerButton));
+            self.sound(content::NOT_NOW, out);
+        } else if let Some(next) = self.prank.as_ref().and_then(Prank::scolded) {
+            self.prank_goes(next, out);
+        } else {
+            let away = self.prank.as_ref().map(Prank::who);
+            let who = town::nearest_house(self.cart.at, away).code();
+            let codes = ["golub-idi-v-ugut-1".to_string(), format!("{who}-ne-budu")];
+            self.say_in_turn(&codes, out);
+        }
     }
 }

@@ -86,7 +86,7 @@ impl Game {
     /// Что голубь скажет, когда долго тихо.
     pub(super) fn square_reminder(&mut self, out: &mut Vec<Command>) {
         self.sound(content::HINT, out);
-        if self.corner_button() == Some(true) {
+        if self.corner_button() == Some(CornerButton::Calls) {
             self.pointing = true;
             self.then("golub-knopka");
             return;
@@ -111,7 +111,7 @@ impl Game {
         let day = &self.life.day;
         // В первый день рука показывает сразу, без ожидания.
         let now = self.pointing || self.life.first_day();
-        if self.corner_button() == Some(true) && now {
+        if self.corner_button() == Some(CornerButton::Calls) && now {
             return Some(town::CORNER);
         }
         match day.phase {

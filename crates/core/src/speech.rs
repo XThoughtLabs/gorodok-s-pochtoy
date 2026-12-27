@@ -103,6 +103,12 @@ impl Speech {
         self.now.is_none() && self.queue.is_empty()
     }
 
+    /// Всё уже рассказано: осталась разве что просьба, за ней ребёнка ничто не удивит.
+    pub fn told(&self) -> bool {
+        let mut left = self.now.iter().map(|(_, t)| t).chain(&self.queue);
+        left.all(|t| t.role() == Role::Instruction)
+    }
+
     /// Звучит или ждёт обязательная реплика.
     pub fn mandatory(&self) -> bool {
         self.now

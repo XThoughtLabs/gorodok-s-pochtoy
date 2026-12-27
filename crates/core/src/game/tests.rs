@@ -245,6 +245,7 @@ impl Shell {
             step += 1;
             self.steps(3 * HINT);
             self.see_the_prank(n);
+            self.steps(2 * HINT);
             if step.is_multiple_of(4) {
                 self.tap(town::ALBUM);
                 self.steps(3 * HINT);
@@ -327,7 +328,7 @@ impl Shell {
             };
             self.house(who);
             assert!(self.moving.is_none(), "{who:?} шалит, а дом открывается");
-            if !n.is_multiple_of(3) && self.game.corner_button().is_some() {
+            if !n.is_multiple_of(3) && self.game.corner_button() == Some(CornerButton::Calls) {
                 self.tap(town::CORNER);
             }
             self.steps(STEPS_PER_SECOND);
@@ -1699,8 +1700,9 @@ fn two_presses_send_the_prankster_to_the_corner() {
         let words = [format!("{name}-shalost"), "golub-knopka".to_string()];
         assert_eq!(s.lines(), words);
         let kept = &s.saved.last().unwrap().life;
-        assert!(kept.day.pranked);
+        assert_eq!(kept.day.pranksters, [who]);
         assert_eq!(kept.keep.last_prank, Some(who));
+        assert_eq!(s.game.corner_button(), Some(CornerButton::Calls));
 
         s.log.clear();
         s.tap(town::CORNER);
@@ -1710,7 +1712,8 @@ fn two_presses_send_the_prankster_to_the_corner() {
             format!("{name}-ne-hochetsya"),
         ];
         assert_eq!(s.lines(), pair);
-        // Пока говорят, кнопка видна, но только качается.
+        // Пока говорят, кнопка только качается.
+        assert_eq!(s.game.corner_button(), Some(CornerButton::Busy));
         s.tap(town::CORNER);
         assert!(s.log.contains(&Command::React(Actor::CornerButton)));
         assert_eq!(state(&s), Some(State::FirstPair));
@@ -1726,7 +1729,7 @@ fn two_presses_send_the_prankster_to_the_corner() {
         // Говорит то же, но уже идёт.
         assert_eq!(state(&s), Some(State::ToCorner));
         assert_eq!(s.lines()[1..], [format!("{name}-ne-hochetsya")]);
-        assert_eq!(s.game.corner_button(), None);
+        assert_eq!(s.game.corner_button(), Some(CornerButton::Busy));
         until(&mut s, Some(State::InCorner));
         assert_eq!(s.game.prank().unwrap().at().0, town::STOOL);
         s.log.clear();
@@ -1735,7 +1738,8 @@ fn two_presses_send_the_prankster_to_the_corner() {
         assert!(s.log.contains(&Scene::Square.music()));
         assert_eq!(s.saved.last().unwrap().life.day.prank, None);
         s.steps(5 * STEPS_PER_SECOND);
-        assert!(s.game.prank().is_none(), "вторая проказа за день");
+        assert!(s.game.prank().is_none(), "вторая проказа подряд");
+        assert_eq!(s.game.corner_button(), Some(CornerButton::Ready));
     }
 }
 
@@ -1845,13 +1849,13 @@ fn restart_evening_and_new_day_end_the_prank_quietly() {
     again.tap(town::PLAY);
     again.steps(20 * STEPS_PER_SECOND);
     assert!(again.game.prank().is_none());
-    assert!(again.game.life().day.pranked);
+    assert_eq!(again.game.life().day.pranksters, [Resident::Enot]);
 
     s.send(Input::Today(5));
     s.tap(town::BELL);
     assert_eq!(s.game.life().day.phase, Phase::Choosing);
-    assert!(s.game.prank().is_none());
-    assert_eq!(s.game.corner_button(), None);
+    assert_ne!(s.game.prank().map(Prank::who), Some(Resident::Enot));
+    assert_eq!(s.game.corner_button(), Some(CornerButton::Ready));
 }
 
 #[test]
@@ -1870,38 +1874,193 @@ fn house_of_the_prankster_is_closed_and_gets_no_letters() {
 }
 
 #[test]
-fn pranks_come_after_letters_once_a_day_and_not_twice_by_the_same() {
-    let mut last = None;
-    let (mut days, mut pranks) = (0, 0);
-    let mut life = free_play().life;
-    for date in 1..200 {
-        life.morning(Some(date));
-        life.show_letters();
-        let mut today = 0;
-        while life.day.phase == Phase::Choosing {
-            let to = life.day.letters[0];
-            assert!(life.choose(to));
-            life.enter(to);
-            life.finish(0);
-            life.reward_shown();
-            let evening = life.day.phase == Phase::Evening;
-            assert!(!evening || life.day.prank.is_none());
-            if let Some(who) = life.day.prank.filter(|_| !life.day.pranked) {
-                assert_ne!(Some(who), last);
-                assert!(!life.day.letters.contains(&who));
-                life.prank_begins();
-                last = Some(who);
-                today += 1;
-            }
+fn button_without_a_prank_is_answered_by_the_nearest_neighbour() {
+    for who in Resident::ALL {
+        let mut s = Shell::talking_square();
+        s.game.cart.at = town::house_stop(who);
+        s.log.clear();
+        for _ in 0..3 {
+            assert_eq!(s.game.corner_button(), Some(CornerButton::Ready));
+            s.tap(town::CORNER);
+            let words = [
+                "golub-idi-v-ugut-1".to_string(),
+                format!("{}-ne-budu", who.code()),
+            ];
+            assert_eq!(s.lines(), words);
+            // Пока они говорят, кнопка только качается.
+            s.log.clear();
+            s.tap(town::CORNER);
+            assert!(s.lines().is_empty());
+            assert!(s.log.contains(&Command::React(Actor::CornerButton)));
+            s.hush();
+            s.steps(1);
+            s.log.clear();
         }
-        assert!(today <= 1);
-        days += 1;
-        pranks += today;
+        assert!(s.game.prank().is_none(), "{who:?} никуда не идёт");
+        assert_eq!(s.game.life().day.pranksters, []);
     }
+}
+
+#[test]
+fn button_is_on_the_square_and_only_the_letter_takes_its_place() {
+    let mut s = Shell::on_square();
+    let there = |s: &Shell| s.game.targets().iter().any(|t| t.id == town::CORNER);
+    for phase in [Phase::Choosing, Phase::Free, Phase::Evening] {
+        s.game.life.day.phase = phase;
+        assert!(there(&s), "{phase:?}");
+    }
+    s.game.life.day.phase = Phase::Road(Resident::Kot);
+    assert!(!there(&s) && s.game.corner_button().is_none());
+    s.game.life.day.phase = Phase::Free;
+    s.tap(town::ALBUM);
+    assert_eq!(s.game.corner_button(), None);
+}
+
+#[test]
+fn letter_or_a_pause_cuts_the_innocent_answer() {
+    let mut s = Shell::talking_square();
+    s.game.life.day.letters = vec![Resident::Belka];
+    s.game.life.day.phase = Phase::Choosing;
+    s.tap(town::CORNER);
+    s.log.clear();
+    s.tap(town::letter_target(Resident::Belka));
     assert!(
-        pranks * 10 > days * 7 && pranks < days,
-        "{pranks} из {days}"
+        s.lines()[0].starts_with("golub-komu-belka"),
+        "{:?}",
+        s.lines()
     );
+
+    let mut s = Shell::talking_square();
+    s.tap(town::CORNER);
+    s.send(Input::Pause);
+    s.log.clear();
+    s.send(Input::Resume);
+    s.steps(5);
+    assert!(s.lines().is_empty());
+    assert_eq!(s.game.corner_button(), Some(CornerButton::Ready));
+}
+
+#[test]
+fn prankster_may_be_caught_in_the_act() {
+    let mut s = mischief(Resident::Kot);
+    until(&mut s, Some(State::Comes));
+    s.log.clear();
+    s.tap(town::CORNER);
+    // Кот ещё ничего не сделал, а дома его нет: отвечает сосед.
+    assert_eq!(s.lines(), ["golub-idi-v-ugut-1", "enot-ne-budu"]);
+    assert_eq!(state(&s), Some(State::Comes));
+    assert_eq!(s.game.corner_button(), Some(CornerButton::Busy));
+    until(&mut s, Some(State::Plays));
+    s.hush();
+    assert_eq!(s.game.corner_button(), Some(CornerButton::Ready));
+    s.log.clear();
+    s.tap(town::CORNER);
+    assert_eq!(state(&s), Some(State::FirstPair));
+    assert_eq!(s.lines(), ["golub-idi-v-ugut-1", "kot-ne-hochetsya"]);
+    s.hush();
+    s.steps(1);
+    assert_eq!(
+        state(&s),
+        Some(State::Objected),
+        "в угол только со второго раза"
+    );
+}
+
+#[test]
+fn prank_begins_while_the_pigeon_asks_to_choose_a_letter() {
+    let mut s = Shell::talking_square();
+    s.game.say("golub-marka", None, &mut Vec::new());
+    s.game.then("golub-eshchyo");
+    s.game.life.day.prank = Some(Resident::Kot);
+    s.steps(5);
+    assert!(
+        s.speaking.is_some() && s.game.prank().is_none(),
+        "марка важнее"
+    );
+    s.hush();
+    s.steps(2);
+    assert!(s.speaking.is_some());
+    assert_eq!(state(&s), Some(State::Comes));
+}
+
+#[test]
+fn three_pranks_a_day_by_different_neighbours() {
+    for norm in 1..=3 {
+        let mut life = free_play().life;
+        life.settings.letters = norm;
+        let mut last = None;
+        for date in 1..200 {
+            life.morning(Some(date));
+            life.show_letters();
+            let mut today = Vec::new();
+            while life.day.phase != Phase::Evening {
+                let who = life.prank_due().expect("шалит кто-то ещё");
+                assert!(last != Some(who) && !today.contains(&who));
+                assert!(!life.day.letters.contains(&who), "ему везут письмо");
+                life.prank_begins();
+                assert_eq!(life.prank_due(), None);
+                life.day.prank = None;
+                last = Some(who);
+                today.push(who);
+                // Иногда ребёнок заходит в гости и без письма.
+                let by_letter = life.day.phase == Phase::Choosing && date % 5 != 0;
+                let to = if by_letter {
+                    life.day.letters[0]
+                } else {
+                    Resident::Kot
+                };
+                assert!(!by_letter || life.choose(to));
+                life.enter(to);
+                life.finish(0);
+                life.reward_shown();
+            }
+            assert_eq!(today.len(), 3);
+            assert_eq!(life.day.prank, None, "вечером не шалят");
+        }
+    }
+}
+
+#[test]
+fn very_first_morning_is_quiet_and_unseen_prank_waits_for_its_turn() {
+    let mut life = Life::default().tidy(5);
+    life.morning(Some(1));
+    life.show_letters();
+    assert_eq!(life.prank_due(), None);
+    let to = life.day.letters[0];
+    life.choose(to);
+    life.enter(to);
+    life.finish(0);
+    life.reward_shown();
+    let who = life.prank_due().expect("после первой игры уже шалят");
+    // До шалости не дошло: ребёнок сразу поехал дальше.
+    life.enter(Resident::Kot);
+    life.finish(0);
+    life.reward_shown();
+    assert_eq!(life.prank_due(), Some(who));
+    // Второй день начинается с шалости, и её хозяин письма не ждёт.
+    life.morning(Some(2));
+    life.show_letters();
+    let who = life.prank_due().expect("утром шалят");
+    assert!(!life.day.letters.contains(&who));
+}
+
+/// Сохранения версий 1.0–1.2: там вместо списка было «сегодня уже шалили».
+#[test]
+fn save_with_one_prank_a_day_is_still_read() {
+    for (pranked, last, due) in [
+        (false, "null", Some(Resident::Kot)),
+        (true, "\"kot\"", None),
+    ] {
+        let json = format!(
+            r#"{{"day":{{"date":5,"phase":"Free","games":1,"prank":"kot","pranked":{pranked}}},
+                "keep":{{"rng":7,"stamps":[1,2,0,0,0,0],"first_day_over":true,"last_prank":{last}}}}}"#
+        );
+        let life: Life = serde_json::from_str(&json).unwrap();
+        let life = life.tidy(1);
+        assert_eq!(life.keep.stamps[..2], [1, 2]);
+        assert_eq!(life.prank_due(), due);
+        assert_eq!(life.day.prank, due);
+    }
 }
 
 /// Вечер пятого дня: письма доставлены, тележка на площади.

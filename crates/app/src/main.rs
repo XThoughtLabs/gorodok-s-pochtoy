@@ -808,7 +808,11 @@ impl Shell {
         let moment = view::Moment {
             game: &self.game,
             stage: &self.stage,
-            prank: self.prank.as_ref(),
+            // Утро могло наступить прямо на площади: картинки прежнего жителя чужому не годятся.
+            prank: self
+                .prank
+                .as_ref()
+                .filter(|p| Some(p.who) == self.game.life().day.prank),
             slides: &self.slides,
             reactions: &self.reactions,
             now: self.now,

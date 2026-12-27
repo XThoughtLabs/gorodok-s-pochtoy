@@ -20,6 +20,7 @@ mod prank;
 mod square;
 
 pub use parent::Parent;
+pub use prank::CornerButton;
 #[cfg(test)]
 mod tests;
 

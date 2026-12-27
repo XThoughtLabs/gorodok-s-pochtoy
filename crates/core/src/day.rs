@@ -13,8 +13,6 @@ use serde::{Deserialize, Serialize};
 pub const GAMES_A_DAY: u8 = 3;
 /// Конвертов на площади не больше.
 pub const MAX_ENVELOPES: usize = 3;
-/// Проказа выпадает в двух случаях из трёх.
-const PRANK_CHANCE: (usize, usize) = (2, 3);
 /// Больше подарков от одного жителя на площадь не помещается.
 pub const MAX_GIFTS: u8 = 2;
 
@@ -69,8 +67,8 @@ pub struct Day {
     pub reward: Option<Reward>,
     /// Кому выпало сегодня шалить; `None`, когда проказа кончилась или не выпала.
     pub prank: Option<Resident>,
-    /// Проказа сегодня уже началась, второй не будет.
-    pub pranked: bool,
+    /// Кто сегодня уже шалил: каждый раз это кто-то другой.
+    pub pranksters: Vec<Resident>,
 }
 
 /// Ступень сложности одной игры.
@@ -216,8 +214,9 @@ impl Life {
             t.round = t.round.min(ROUNDS - 1);
         }
         // Игру закрыли посреди проказы: житель уже дома и всё исправил.
-        let (began, letters) = (day.pranked, &day.letters);
-        day.prank.take_if(|r| began || letters.contains(r));
+        let (last, letters) = (self.keep.last_prank, &day.letters);
+        day.prank
+            .take_if(|r| last == Some(*r) || letters.contains(r));
         self
     }
 
@@ -253,10 +252,18 @@ impl Life {
             self.keep.first_day_over = true;
             self.keep.days = self.keep.days.saturating_add(1);
         }
+        self.start_day(today);
+    }
+
+    /// День с чистого листа. С утра кто-то уже задумал шалость, но не в самый первый день.
+    pub fn start_day(&mut self, today: Option<i32>) {
         self.day = Day {
             date: today.or(self.day.date),
             ..Day::default()
         };
+        if !self.first_day() {
+            self.draw_prank();
+        }
     }
 
     /// Сколько писем сегодня можно доставить.
@@ -385,7 +392,7 @@ impl Life {
         };
         if next == Phase::Evening {
             self.day.prank = None;
-        } else if task.letter {
+        } else {
             self.draw_prank();
         }
         let reward = Reward {
@@ -398,23 +405,29 @@ impl Life {
         Some(reward)
     }
 
-    /// Жребий проказы: один на каждую доставленную днём письмо, проказа в день одна.
-    /// Шалит тот, кому сейчас нет письма и кто не шалил в прошлый раз.
+    /// Кто шалит следующим: утром и после каждой игры, кроме последней. Прежняя шалость,
+    /// если до неё ещё не дошло, остаётся. Шалит тот, кому сейчас нет письма, кто сегодня
+    /// ещё не шалил и кто не был последним вчера.
     fn draw_prank(&mut self) {
-        if self.day.pranked || self.day.prank.is_some() {
+        if self.day.prank.is_some() {
             return;
         }
-        let wanted = self.random(PRANK_CHANCE.1) < PRANK_CHANCE.0;
+        let (day, last) = (&self.day, self.keep.last_prank);
         let mut who = Resident::ALL.to_vec();
-        who.retain(|r| !self.day.letters.contains(r) && self.keep.last_prank != Some(*r));
-        if wanted && !who.is_empty() {
+        who.retain(|r| !day.letters.contains(r) && !day.pranksters.contains(r) && last != Some(*r));
+        if !who.is_empty() {
             self.day.prank = Some(who[self.random(who.len())]);
         }
     }
 
-    /// Проказа началась: сегодня больше не будет, и в следующий раз шалит кто-то другой.
+    /// Кому пора шалить: жребий выпал, а шалость ещё не началась.
+    pub fn prank_due(&self) -> Option<Resident> {
+        self.day.prank.filter(|r| self.keep.last_prank != Some(*r))
+    }
+
+    /// Проказа началась: сегодня этот житель больше не шалит, и завтра начнёт не он.
     pub fn prank_begins(&mut self) {
-        self.day.pranked = true;
+        self.day.pranksters.extend(self.day.prank);
         self.keep.last_prank = self.day.prank;
     }
 

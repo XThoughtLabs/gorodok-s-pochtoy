@@ -1,7 +1,7 @@
 //! Настройки взрослого. Замок и сами кнопки ведёт оболочка, сюда приходит уже решение.
 
 use super::*;
-use crate::day::{Channel, Day, LOUDEST};
+use crate::day::{Channel, LOUDEST};
 
 /// Что взрослый сделал в настройках.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,10 +34,7 @@ impl Game {
                 self.new_day(out);
             }
             Parent::ResetDay => {
-                self.life.day = Day {
-                    date: self.today.or(self.life.day.date),
-                    ..Day::default()
-                };
+                self.life.start_day(self.today);
                 self.wipe = true;
                 self.new_day(out);
             }

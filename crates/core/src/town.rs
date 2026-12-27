@@ -242,6 +242,16 @@ pub fn house_stop(r: Resident) -> Point {
     }
 }
 
+/// Чей дом ближе всего к этому месту. Дом того, кто сейчас гуляет (`away`), не в счёт.
+pub fn nearest_house(p: Point, away: Option<Resident>) -> Resident {
+    let far = |r: &Resident| house_stop(*r).distance(p);
+    let near = Resident::ALL
+        .into_iter()
+        .filter(|r| away != Some(*r))
+        .min_by(|a, b| far(a).total_cmp(&far(b)));
+    near.unwrap_or(Resident::Enot)
+}
+
 /// Кольцо дороги вокруг почты.
 const RING: [Point; 18] = [
     Point::new(580.0, 600.0),
@@ -281,8 +291,9 @@ const DRIVABLE: Area = Area {
     bottom: 760.0,
 };
 
-/// Что тележка объезжает: почта и уголок «Угут».
-const OBSTACLES: [Area; 2] = [
+/// Что тележка объезжает: почта, уголок «Угут» и место, где висит кнопка «Иди в угут» или
+/// крупный конверт: под ними не было бы видно голубя.
+const OBSTACLES: [Area; 3] = [
     Area {
         left: 688.0,
         top: 402.0,
@@ -295,11 +306,22 @@ const OBSTACLES: [Area; 2] = [
         right: 1300.0,
         bottom: 694.0,
     },
+    Area {
+        left: 200.0,
+        top: 460.0,
+        right: 500.0,
+        bottom: 800.0,
+    },
 ];
 
 impl Area {
     fn holds(&self, p: Point) -> bool {
         p.x > self.left && p.x < self.right && p.y > self.top && p.y < self.bottom
+    }
+
+    /// То же вместе с краями.
+    fn reaches(&self, p: Point) -> bool {
+        (self.left..=self.right).contains(&p.x) && (self.top..=self.bottom).contains(&p.y)
     }
 
     /// Проходит ли отрезок через внутренность прямоугольника.
@@ -336,7 +358,7 @@ pub fn standable(p: Point) -> Point {
         p.x.clamp(DRIVABLE.left, DRIVABLE.right),
         p.y.clamp(DRIVABLE.top, DRIVABLE.bottom),
     );
-    let free = |q: Point| !OBSTACLES.iter().any(|o| o.holds(q));
+    let free = |q: Point| DRIVABLE.reaches(q) && !OBSTACLES.iter().any(|o| o.holds(q));
     if free(inside) {
         return inside;
     }
@@ -424,7 +446,8 @@ mod tests {
             assert_eq!(check_targets(&room), Ok(()), "{r:?}");
         }
         for n in 0..=3 {
-            for phase in [Phase::Choosing, Phase::Free, Phase::Road(Resident::Kot)] {
+            let road = Phase::Road(Resident::Kot);
+            for phase in [Phase::Choosing, Phase::Free, Phase::Evening, road] {
                 let mut t = square_targets(phase, &Resident::ALL[..n]);
                 t.push(corner_target());
                 assert_eq!(check_targets(&without_ground(t)), Ok(()));
@@ -501,5 +524,22 @@ mod tests {
             house_stop(Resident::Drakonchik),
         );
         assert!(path.len() > 3);
+    }
+
+    #[test]
+    fn cart_never_hides_under_the_corner_button() {
+        for y in (300..=1000).step_by(20) {
+            let at = standable(Point::new(340.0, y as f32));
+            assert!(at.x >= 500.0 || at.y <= 460.0, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn nearest_house_is_the_one_the_cart_stands_at() {
+        for r in Resident::ALL {
+            assert_eq!(nearest_house(house_stop(r), None), r);
+        }
+        assert_eq!(nearest_house(START, None), Resident::Kot);
+        assert_eq!(nearest_house(START, Some(Resident::Kot)), Resident::Enot);
     }
 }

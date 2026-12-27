@@ -125,11 +125,21 @@ impl Prank {
         self.faces_left
     }
 
-    /// Видна ли кнопка; `true` внутри, если её можно нажать.
-    pub fn button(&self) -> Option<bool> {
+    /// Житель стоит и ждёт, что ему скажут: кнопка зовёт.
+    pub fn calls(&self) -> bool {
+        matches!(self.state, State::Waits | State::Objected)
+    }
+
+    /// Ещё только идёт шалить или уже идёт домой: ругать его не за что.
+    pub fn innocent(&self) -> bool {
+        matches!(self.state, State::Comes | State::GoesHome)
+    }
+
+    /// Что будет, если нажать кнопку сейчас. Застать его можно и посреди шалости.
+    pub fn scolded(&self) -> Option<State> {
         match self.state {
-            State::Waits | State::Objected => Some(true),
-            State::FirstPair | State::SecondPair => Some(false),
+            State::Plays | State::Waits => Some(State::FirstPair),
+            State::Objected => Some(State::SecondPair),
             _ => None,
         }
     }

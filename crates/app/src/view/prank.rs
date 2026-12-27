@@ -2,6 +2,7 @@
 //! угут», у стены почты угол.
 
 use super::*;
+use gorodok_core::game::CornerButton;
 use gorodok_core::prank::{Prank, State};
 use gorodok_core::town::Point;
 
@@ -220,31 +221,36 @@ impl Pen<'_> {
 
     /// Кнопка с нарисованным уголком и табуреткой: читать ребёнок не умеет.
     pub(super) fn corner_button(&self) {
-        let Some(free) = self.m.game.corner_button() else {
+        let Some(look) = self.m.game.corner_button() else {
             return;
         };
+        let calls = look == CornerButton::Calls;
         let (x, y, w, h) = town::corner_target().shape.bounds();
         let (x, y) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
-        let fresh = self.m.game.prank().filter(|p| p.state() == State::Waits);
-        let mut size = fresh.map_or(1.0, |p| pop(p.seconds() / 0.4));
-        size *= pressed_scale(self.m, town::CORNER);
-        if free {
-            // Зовёт: мягко пульсирует, реже раза в секунду.
-            size *= 1.0 + 0.03 * (self.m.now * 5.0).sin();
-        }
-        let shake = self
+        let mut size = pressed_scale(self.m, town::CORNER);
+        let mut shake = self
             .m
             .reactions
             .age(Actor::CornerButton, self.m.now)
             .map_or(0.0, |a| (a * 30.0).sin() * 9.0 * (1.0 - a / 0.6));
+        if calls {
+            // Зовёт: пульсирует реже раза в секунду и качается из стороны в сторону.
+            let wave = self.m.now * 5.0;
+            size *= 1.06 + 0.06 * wave.sin();
+            shake += 7.0 * (wave * 0.5).sin();
+        }
         let x = x + shake;
         let r = w as f32 / 2.0 * size;
         self.painter.spot(x, y + r * 0.94, r * 0.9, r * 0.2, SHADOW);
         self.painter.disc(x, y, r, RIM);
         self.painter
-            .disc(x, y, r * 0.95, if free { ORANGE } else { DIM });
-        self.painter
-            .disc(x, y, r * 0.82, if free { CREAM } else { DIM });
+            .disc(x, y, r * 0.95, if calls { ORANGE } else { DIM });
+        let face = if look == CornerButton::Busy {
+            DIM
+        } else {
+            CREAM
+        };
+        self.painter.disc(x, y, r * 0.82, face);
         self.put(&self.art.corner, &spot(x, y + r * 0.6, 136.0), size);
         self.put(&self.art.stool, &spot(x - 4.0, y + r * 0.3, 50.0), size);
     }
