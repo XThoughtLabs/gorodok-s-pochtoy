@@ -360,11 +360,6 @@ pub fn volna(vremya: u32, period: u32, razmah: i32) -> i32 {
 }
 
 impl Mini {
-    /// В этой игре пальцем трут или ведут, а не нажимают.
-    fn vedut_palets(&self) -> bool {
-        matches!(self.pole, Pole::Protri(_) | Pole::Dorozhka(_))
-    }
-
     /// Ждёт ли игра ребёнка. В «поймай» ждёт, даже пока ловить нечего: иначе тишина
     /// начиналась бы заново с каждым листком и помощь опаздывала.
     pub fn zhdyot(&self) -> bool {
@@ -414,13 +409,10 @@ impl Game for Mini {
     }
 
     fn targets(&self) -> Vec<Target> {
-        match self.hod.faza {
-            Faza::Idyot => self.pole.pravila().tseli(&self.hod),
-            // Палец ложится и раньше, чем игра начнёт слушать, и остаётся лежать между
-            // конами. Поле его принимает, иначе он ничего не вёл бы, пока его не поднимут.
-            Faza::Vstuplenie(_) | Faza::Radost(_) if self.vedut_palets() => vec![polyana()],
-            _ => Vec::new(),
+        if !self.hod.idyot() {
+            return Vec::new();
         }
+        self.pole.pravila().tseli(&self.hod)
     }
 
     fn hint(&self) -> Option<TargetId> {

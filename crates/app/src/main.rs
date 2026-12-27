@@ -1235,6 +1235,10 @@ async fn main() {
             }
         }
 
+        // Мини-игра подхватывает палец, который лёг, пока открывался занавес.
+        if shell.game.arcade().is_some() && !shell.parent.is_open() {
+            gestures.adopt(&input.held(), &view, &shell.targets());
+        }
         shell.finger = gestures
             .holder()
             .and_then(|p| input.position(p))

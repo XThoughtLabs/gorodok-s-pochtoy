@@ -185,6 +185,25 @@ impl Gestures {
         }
     }
 
+    /// Фон принимает палец, который уже лежит: он лёг, пока сцена ещё не слушала, или
+    /// остался, когда подняли другой. Иначе он ничего не вёл бы, пока его не поднимут.
+    pub fn adopt(&mut self, held: &[(PointerId, (f32, f32))], view: &Viewport, targets: &[Target]) {
+        for &(pointer, (x, y)) in held {
+            if self.owner.is_some() {
+                return;
+            }
+            let at = view.to_canvas(x, y);
+            let target = targets.iter().find(|t| t.shape.contains(at.0, at.1, 0.0));
+            self.owner = target
+                .filter(|t| self.point_target == Some(t.id))
+                .map(|&target| Owner {
+                    pointer,
+                    target,
+                    at,
+                });
+        }
+    }
+
     /// Палец или кнопка мыши поднялись в точке холста.
     pub fn release(
         &mut self,
@@ -362,6 +381,33 @@ mod tests {
             let up = g.release(1, 970.0, 900.0, &ts, step + 2);
             assert_eq!(up, Outcome::Fired(GROUND));
         }
+    }
+
+    /// Палец лёг раньше, чем появились цели: фон его подхватывает, кнопка нет.
+    #[test]
+    fn ground_picks_up_a_finger_that_is_already_down() {
+        const GROUND: TargetId = TargetId(99);
+        let mut ts = two();
+        ts.push(Target {
+            id: GROUND,
+            shape: contract::MEADOW,
+            trigger: Trigger::OnRelease,
+        });
+        let view = Viewport::fit(1920.0, 1080.0);
+        let (button, edge, glass) = ((350.0, 350.0), (100.0, 900.0), (960.0, 900.0));
+        let mut g = Gestures::new();
+        g.adopt(&[(1, glass)], &view, &ts);
+        assert!(!g.busy(), "фона у сцены нет");
+        g.set_point_target(Some(GROUND));
+        g.adopt(&[(1, glass)], &view, &[]);
+        g.adopt(&[(1, button), (2, edge)], &view, &ts);
+        assert!(!g.busy());
+        g.adopt(&[(1, button), (3, glass), (4, glass)], &view, &ts);
+        assert_eq!(g.holder(), Some(3));
+        // Поднялся он, ведёт тот, что остался.
+        g.release(3, 200.0, 900.0, &ts, 5);
+        g.adopt(&[(4, glass)], &view, &ts);
+        assert_eq!(g.holder(), Some(4));
     }
 
     /// Правую кнопку отпустили за окном: следующее нажатие левой работает.

@@ -31,6 +31,8 @@ struct Collector {
     dpi: f32,
     /// Где сейчас мышь и каждый палец на экране.
     mouse: (f32, f32),
+    /// Нажатая кнопка мыши.
+    button: Option<PointerId>,
     fingers: HashMap<PointerId, (f32, f32)>,
 }
 
@@ -44,6 +46,7 @@ impl EventHandler for Collector {
 
     fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
         self.mouse = (x / self.dpi, y / self.dpi);
+        self.button = Some(mouse_pointer(button));
         self.events.push(RawInput::Down {
             pointer: mouse_pointer(button),
             x: x / self.dpi,
@@ -52,6 +55,7 @@ impl EventHandler for Collector {
     }
 
     fn mouse_button_up_event(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.button = None;
         self.events.push(RawInput::Up {
             pointer: mouse_pointer(button),
             x: x / self.dpi,
@@ -106,6 +110,13 @@ impl Input {
         } else {
             self.collector.fingers.get(&pointer).copied()
         }
+    }
+
+    /// Все, кто сейчас прижат к экрану, и где: точки экрана.
+    pub fn held(&self) -> Vec<(PointerId, (f32, f32))> {
+        let c = &self.collector;
+        let fingers = c.fingers.iter().map(|(&p, &at)| (p, at));
+        fingers.chain(c.button.map(|p| (p, c.mouse))).collect()
     }
 }
 

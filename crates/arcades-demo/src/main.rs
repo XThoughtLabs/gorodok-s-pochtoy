@@ -439,6 +439,9 @@ async fn main() {
                 vybrano.push(id);
             }
         }
+        if matches!(mesto, Mesto::Igra(_)) {
+            zhesty.adopt(&vvod.held(), &okno, &mesto.tseli());
+        }
         if let Mesto::Igra(i) = &mut mesto {
             let palets = zhesty.holder().and_then(|p| vvod.position(p));
             i.palets = palets.map(|(x, y)| {

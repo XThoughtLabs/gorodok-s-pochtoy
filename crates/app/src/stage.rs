@@ -356,9 +356,11 @@ impl Holst for Screen<'_> {
 mod tests {
     use super::*;
     use arcades::mini::robot::Robot;
+    use arcades::mini::Pole;
     use contract::rng::Xorshift32;
     use contract::{Shape, STEPS_PER_SECOND};
     use gorodok_core::{arcade, town};
+    use kit::canvas::Viewport;
     use kit::gesture::Gestures;
 
     /// Проходит игру и собирает всё, что она рисует.
@@ -454,13 +456,15 @@ mod tests {
         let mut games = 0;
         for p in Play::all() {
             let (mut a, _) = Arcade::new(p, 0, 3, false);
-            let Some(ground) = a.targets().into_iter().find(|t| t.id == town::GROUND) else {
+            let Rules::Mini(m) = a.rules() else { continue };
+            if !matches!(m.pole, Pole::Protri(_) | Pole::Dorozhka(_)) {
                 continue;
-            };
+            }
             games += 1;
             let mut hands = Gestures::new();
-            hands.set_point_target(Some(ground.id));
-            let mut at = (960, 540);
+            hands.set_point_target(Some(town::GROUND));
+            let (view, mut at) = (Viewport::fit(1920.0, 1080.0), (960, 540));
+            assert_eq!(a.targets().len(), 1, "игра ещё не слушает");
             hands.press(1, 960.0, 540.0, &a.targets(), 0);
             let (mut robot, mut rng) = (Robot::novyy(false), Xorshift32::new(3));
             for step in 1.. {
@@ -468,11 +472,9 @@ mod tests {
                     unreachable!()
                 };
                 at = robot.hod(m, &mut rng).palets.unwrap_or(at);
-                if a.praise().is_none() {
-                    hands.press(2, 150.0, 800.0, &a.targets(), step);
-                    assert_eq!(hands.holder(), Some(1), "{p:?}");
-                }
-                a.finger(Some(at));
+                hands.press(2, 150.0, 800.0, &a.targets(), step);
+                hands.adopt(&[(1, (at.0 as f32, at.1 as f32))], &view, &a.targets());
+                a.finger(hands.holder().map(|_| at));
                 a.step();
                 if a.over() {
                     break;
