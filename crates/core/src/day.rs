@@ -3,6 +3,7 @@
 //! Здесь только правила: кому сегодня письма, сколько игр сыграно, что будет после
 //! награды. Когда что произошло, решает [`crate::game`].
 
+use crate::circles::Circles;
 use crate::content::Resident;
 use crate::tasks::{self, ROUNDS};
 use contract::rng::Xorshift32;
@@ -97,6 +98,8 @@ pub struct Keep {
     pub last_prank: Option<Resident>,
     /// Сколько дней уже сыграно: с этого варианта каждая фраза начинает новый запуск.
     pub days: u32,
+    /// Пройденные мини-игры.
+    pub circles: Circles,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,6 +190,7 @@ impl Life {
             level.step = level.step.min(tasks::steps_of(r).saturating_sub(1));
             level.clean = level.clean.min(1);
         }
+        self.keep.circles.tidy();
         let day = &mut self.day;
         let mut seen = Vec::new();
         for list in [&mut day.delivered, &mut day.letters] {
@@ -252,6 +256,7 @@ impl Life {
             self.keep.first_day_over = true;
             self.keep.days = self.keep.days.saturating_add(1);
         }
+        self.keep.circles.morning();
         self.start_day(today);
     }
 

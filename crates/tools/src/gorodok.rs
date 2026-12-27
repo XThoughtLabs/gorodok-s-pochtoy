@@ -34,7 +34,7 @@ const THINGS: [(&str, &str, u32); 6] = [
 ];
 
 /// Предметы заданий: код, путь внутри исходников, во сколько раз уменьшить.
-const TASK_THINGS: [(&str, &str, u32); 27] = [
+const TASK_THINGS: [(&str, &str, u32); 29] = [
     (
         "kuznechik",
         "meshy/zadaniya-domov/kuznechik-vyrezano.png",
@@ -91,6 +91,13 @@ const TASK_THINGS: [(&str, &str, u32); 27] = [
         "geroi/lenivets/predmety/lenivets-podushka.png",
         4,
     ),
+    // Над домом: здесь ждёт новая мини-игра, а этот загорится завтра.
+    (
+        "fonarik-gorit",
+        "meshy/mini-igry/vyrezano/fonar-gorit.png",
+        2,
+    ),
+    ("fonarik", "meshy/mini-igry/vyrezano/fonar.png", 2),
 ];
 
 /// Гнездо для шестерёнки: круглая выемка, вырезанная из картинки часов. Код, путь,

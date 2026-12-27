@@ -60,6 +60,8 @@ fn sum(record: u64, body: &str) -> String {
 }
 
 /// Что нашлось в одном файле.
+// Их всего два, и живут они только при запуске: экономить на снимке незачем.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slot {
     /// Файла нет.

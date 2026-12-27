@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arcade;
+pub mod circles;
 pub mod content;
 pub mod day;
 pub mod game;
