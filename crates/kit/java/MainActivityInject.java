@@ -17,6 +17,30 @@
                 return super.dispatchKeyEvent(event);
         }
     }
+
+    // Updates over the internet. The game calls these from its own thread.
+    private final gorodok.update.Fetch updateFetch = new gorodok.update.Fetch();
+    private final gorodok.update.Install updateInstall = new gorodok.update.Install(this);
+
+    public void updateFetch(String address, String path, long limit, String sha256) {
+        updateFetch.start(address, path, limit, sha256);
+    }
+
+    public long updateFetched() {
+        return updateFetch.progress();
+    }
+
+    public void updateInstall(String path) {
+        updateInstall.start(path);
+    }
+
+    public int updateInstalled() {
+        return updateInstall.state();
+    }
+
+    public boolean updateFreeNetwork() {
+        return updateInstall.freeNetwork();
+    }
 //% END
 
 //% MAIN_ACTIVITY_ON_CREATE

@@ -15,7 +15,7 @@ const LOCK: &str = "save.lock";
 
 /// Имя пакета Android. Тест сверяет его с Cargo.toml.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub const ANDROID_PACKAGE: &str = "io.github.xthoughtlabs.proba.gorodok";
+pub const ANDROID_PACKAGE: &str = "io.github.xthoughtlabs.gorodok";
 
 /// Папка сохранения этой программы.
 pub fn save_dir() -> PathBuf {
@@ -31,7 +31,7 @@ pub fn save_dir() -> PathBuf {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("GorodokSPochtoyProba")
+        base.join("GorodokSPochtoy")
     }
     #[cfg(not(any(target_os = "android", target_os = "windows")))]
     {
@@ -41,7 +41,7 @@ pub fn save_dir() -> PathBuf {
                 std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
             })
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join("gorodok-s-pochtoy-proba")
+        base.join("gorodok-s-pochtoy")
     }
 }
 

@@ -8,7 +8,7 @@ mod room;
 
 pub use album::album;
 pub use evening::{sky, NIGHT};
-pub use parent::{gear, parent};
+pub use parent::{gear, parent, News};
 pub use room::{rests, room};
 
 use crate::art::{anim, PrankArt, Town};

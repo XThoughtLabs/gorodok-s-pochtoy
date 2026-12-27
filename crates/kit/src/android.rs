@@ -161,3 +161,128 @@ pub fn files_dir() -> Option<PathBuf> {
         path
     }
 }
+
+/// Обновления через интернет: вызовы добавки Java (`java/Fetch.java`, `java/Install.java`).
+/// Скачивание и установка идут там в своих потоках, здесь о них только спрашивают.
+pub mod update {
+    use super::{attach_jni_env, ndk_sys, ACTIVITY};
+    use std::ffi::{CStr, CString};
+
+    /// Что отвечает `fetched`, кроме числа скачанных байтов.
+    pub const DONE: i64 = -1;
+    pub const FAILED: i64 = -2;
+
+    /// Что отвечает `installed`. Остальные числа это сбой: 3 в самой игре, больше 100 ответ системы.
+    pub const NOTHING: i32 = 0;
+    pub const GOING: i32 = 1;
+    pub const REFUSED: i32 = 2;
+
+    /// Находит метод окна игры и вызывает `run`. Ошибка Java и её отсутствие дают `None`.
+    fn with_method<T>(
+        name: &CStr,
+        signature: &CStr,
+        run: impl FnOnce(*mut ndk_sys::JNIEnv, ndk_sys::jmethodID) -> Option<T>,
+    ) -> Option<T> {
+        // SAFETY: как в `read_asset`: поток игры прикреплён к Java, окно живо.
+        unsafe {
+            let env = attach_jni_env();
+            let jni = &**env;
+            let class = jni.GetObjectClass?(env, ACTIVITY);
+            let method = jni.GetMethodID?(env, class, name.as_ptr(), signature.as_ptr());
+            let answer = if method.is_null() {
+                None
+            } else {
+                run(env, method)
+            };
+            jni.DeleteLocalRef?(env, class);
+            if jni.ExceptionCheck?(env) != 0 {
+                jni.ExceptionClear?(env);
+                return None;
+            }
+            answer
+        }
+    }
+
+    /// Строка Java, которая освобождается сама: поток игры живёт долго и сам их не чистит.
+    struct Text(*mut ndk_sys::JNIEnv, ndk_sys::jstring);
+
+    impl Text {
+        fn new(env: *mut ndk_sys::JNIEnv, text: &str) -> Option<Text> {
+            let text = CString::new(text).ok()?;
+            // SAFETY: `env` этого потока, строка кончается нулём.
+            let java = unsafe { (**env).NewStringUTF?(env, text.as_ptr()) };
+            (!java.is_null()).then_some(Text(env, java))
+        }
+    }
+
+    impl Drop for Text {
+        fn drop(&mut self) {
+            // SAFETY: ссылка создана в этом же потоке и ещё не освобождалась.
+            unsafe {
+                if let Some(delete) = (**self.0).DeleteLocalRef {
+                    delete(self.0, self.1);
+                }
+            }
+        }
+    }
+
+    /// Начинает скачивать файл. `sha256` пустой, если сумма не известна.
+    pub fn fetch(address: &str, path: &str, limit: u64, sha256: &str) {
+        let signature = c"(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V";
+        with_method(c"updateFetch", signature, |env, method| {
+            let address = Text::new(env, address)?;
+            let path = Text::new(env, path)?;
+            let sum = Text::new(env, sha256)?;
+            // SAFETY: число и вид параметров совпадают с подписью метода.
+            unsafe {
+                (**env).CallVoidMethod?(
+                    env,
+                    ACTIVITY,
+                    method,
+                    address.1,
+                    path.1,
+                    limit as i64,
+                    sum.1,
+                )
+            };
+            Some(())
+        });
+    }
+
+    /// Сколько байтов уже скачано, `DONE` или `FAILED`.
+    pub fn fetched() -> i64 {
+        with_method(c"updateFetched", c"()J", |env, method| {
+            // SAFETY: у метода нет параметров, он возвращает long.
+            Some(unsafe { (**env).CallLongMethod?(env, ACTIVITY, method) })
+        })
+        .unwrap_or(FAILED)
+    }
+
+    /// Отдаёт скачанную игру системе. Она сама спросит взрослого.
+    pub fn install(path: &str) {
+        with_method(c"updateInstall", c"(Ljava/lang/String;)V", |env, method| {
+            let path = Text::new(env, path)?;
+            // SAFETY: один параметр, строка.
+            unsafe { (**env).CallVoidMethod?(env, ACTIVITY, method, path.1) };
+            Some(())
+        });
+    }
+
+    /// Чем кончилась установка: `NOTHING`, `GOING`, `REFUSED` или другое число при неудаче.
+    pub fn installed() -> i32 {
+        with_method(c"updateInstalled", c"()I", |env, method| {
+            // SAFETY: у метода нет параметров, он возвращает int.
+            Some(unsafe { (**env).CallIntMethod?(env, ACTIVITY, method) })
+        })
+        .unwrap_or(-1)
+    }
+
+    /// Сеть, за которую не платят по объёму: обычно Wi-Fi.
+    pub fn free_network() -> bool {
+        with_method(c"updateFreeNetwork", c"()Z", |env, method| {
+            // SAFETY: у метода нет параметров, он возвращает boolean.
+            Some(unsafe { (**env).CallBooleanMethod?(env, ACTIVITY, method) } != 0)
+        })
+        .unwrap_or(false)
+    }
+}

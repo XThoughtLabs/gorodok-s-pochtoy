@@ -28,6 +28,10 @@ pub enum Button {
     Quit,
     ResetDay,
     ResetGame,
+    /// Проверять ли обновления самой.
+    Auto,
+    /// Проверить или поставить новую версию.
+    Renew,
     Close,
 }
 
@@ -38,6 +42,10 @@ pub enum Decision {
     Pause,
     /// Настройка меняется, экран остаётся.
     Set(Act),
+    /// Переключить проверку обновлений.
+    Auto,
+    /// Проверить или поставить новую версию.
+    Renew,
     /// Игра идёт дальше; если что-то выбрано, то с этого.
     Resume(Option<Act>),
     Quit,
@@ -90,6 +98,8 @@ pub struct Parent {
     rng: Xorshift32,
     /// Городок спит, его можно разбудить.
     pub asleep: bool,
+    /// Игра умеет обновляться: в настройках есть строка об этом.
+    pub updates: bool,
 }
 
 type Area = (f32, f32, f32, f32);
@@ -99,28 +109,56 @@ pub fn gear_at(visible: Area) -> (f32, f32) {
     (visible.0 + visible.2 - 62.0, visible.1 + 62.0)
 }
 
-/// Кнопки примера и настроек: место на холсте.
-pub fn area(b: Button) -> Area {
-    match b {
-        Button::Gear => (0.0, 0.0, 0.0, 0.0),
-        Button::Answer(i) => (600.0 + 260.0 * i as f32, 560.0, 200.0, 170.0),
-        Button::Letters(n) => (960.0 + 200.0 * (n as f32 - 1.0), 180.0, 150.0, 92.0),
-        Button::Less(c) => (870.0, channel_row(c), 110.0, 92.0),
-        Button::More(c) => (1400.0, channel_row(c), 110.0, 92.0),
-        Button::Wake => (400.0, 640.0, 530.0, 92.0),
-        Button::Quit => (990.0, 640.0, 530.0, 92.0),
-        Button::ResetDay => (400.0, 752.0, 530.0, 92.0),
-        Button::ResetGame => (990.0, 752.0, 530.0, 92.0),
-        Button::Close => (670.0, 902.0, 580.0, 84.0),
-    }
+/// Высоты строк в настройках. Со строкой обновлений строки стоят теснее.
+pub struct Rows {
+    pub title: f32,
+    pub letters: f32,
+    pub voice: f32,
+    /// От строки до строки и высота кнопки.
+    pub pitch: f32,
+    pub height: f32,
+    pub wake: f32,
+    pub reset: f32,
+    pub hint: f32,
+    pub status: f32,
+    pub renew: f32,
 }
 
-/// Верх строки с громкостью.
-pub fn channel_row(c: Channel) -> f32 {
-    match c {
-        Channel::Voice => 292.0,
-        Channel::Music => 404.0,
-        Channel::Effects => 516.0,
+const ROOMY: Rows = Rows {
+    title: 126.0,
+    letters: 180.0,
+    voice: 292.0,
+    pitch: 112.0,
+    height: 92.0,
+    wake: 640.0,
+    reset: 752.0,
+    hint: 882.0,
+    status: 0.0,
+    renew: 0.0,
+};
+
+const TIGHT: Rows = Rows {
+    title: 112.0,
+    letters: 146.0,
+    voice: 240.0,
+    pitch: 94.0,
+    height: 80.0,
+    wake: 526.0,
+    reset: 620.0,
+    hint: 734.0,
+    status: 786.0,
+    renew: 804.0,
+};
+
+impl Rows {
+    /// Верх строки с громкостью.
+    pub fn channel(&self, c: Channel) -> f32 {
+        let n = match c {
+            Channel::Voice => 0.0,
+            Channel::Music => 1.0,
+            Channel::Effects => 2.0,
+        };
+        self.voice + self.pitch * n
     }
 }
 
@@ -137,6 +175,38 @@ impl Parent {
             held: None,
             rng: Xorshift32::new(seed),
             asleep: false,
+            updates: false,
+        }
+    }
+
+    pub fn rows(&self) -> &'static Rows {
+        if self.updates {
+            &TIGHT
+        } else {
+            &ROOMY
+        }
+    }
+
+    /// Кнопки примера и настроек: место на холсте.
+    pub fn area(&self, b: Button) -> Area {
+        const LEFT: f32 = 400.0;
+        const RIGHT: f32 = 990.0;
+        const WIDE: f32 = 530.0;
+        let r = self.rows();
+        let h = r.height;
+        match b {
+            Button::Gear => (0.0, 0.0, 0.0, 0.0),
+            Button::Answer(i) => (600.0 + 260.0 * i as f32, 560.0, 200.0, 170.0),
+            Button::Letters(n) => (960.0 + 200.0 * (n as f32 - 1.0), r.letters, 150.0, h),
+            Button::Less(c) => (870.0, r.channel(c), 110.0, h),
+            Button::More(c) => (1400.0, r.channel(c), 110.0, h),
+            Button::Wake => (LEFT, r.wake, WIDE, h),
+            Button::Quit => (RIGHT, r.wake, WIDE, h),
+            Button::ResetDay => (LEFT, r.reset, WIDE, h),
+            Button::ResetGame => (RIGHT, r.reset, WIDE, h),
+            Button::Auto => (LEFT, r.renew, WIDE, h),
+            Button::Renew => (RIGHT, r.renew, WIDE, h),
+            Button::Close => (670.0, 902.0, 580.0, 84.0),
         }
     }
 
@@ -172,6 +242,9 @@ impl Parent {
                     Button::ResetGame,
                     Button::Close,
                 ]);
+                if self.updates {
+                    all.extend([Button::Auto, Button::Renew]);
+                }
                 all
             }
         }
@@ -179,7 +252,10 @@ impl Parent {
 
     fn at(&self, p: (f32, f32), visible: Area) -> Option<Button> {
         if self.is_open() {
-            return self.buttons().into_iter().find(|b| inside(area(*b), p));
+            return self
+                .buttons()
+                .into_iter()
+                .find(|b| inside(self.area(*b), p));
         }
         let (x, y) = gear_at(visible);
         ((p.0 - x).hypot(p.1 - y) <= 52.0).then_some(Button::Gear)
@@ -246,6 +322,8 @@ impl Parent {
             Button::Wake => self.asleep.then(|| self.close(Some(Act::Wake))),
             Button::Close => Some(self.close(None)),
             Button::Quit => Some(Decision::Quit),
+            Button::Auto => Some(Decision::Auto),
+            Button::Renew => Some(Decision::Renew),
             // Эти только удерживают.
             Button::Gear | Button::ResetDay | Button::ResetGame => None,
         }
@@ -314,21 +392,22 @@ mod tests {
 
     const SCREEN: Area = (0.0, 0.0, 1920.0, 1080.0);
 
-    fn middle(b: Button) -> (f32, f32) {
+    fn middle(p: &Parent, b: Button) -> (f32, f32) {
         if b == Button::Gear {
             return gear_at(SCREEN);
         }
-        let (x, y, w, h) = area(b);
+        let (x, y, w, h) = p.area(b);
         (x + w / 2.0, y + h / 2.0)
     }
 
     fn press(p: &mut Parent, b: Button, seconds: f32) -> Vec<Decision> {
         let mut all = Vec::new();
-        p.down(1, middle(b), SCREEN);
+        let at = middle(p, b);
+        p.down(1, at, SCREEN);
         for _ in 0..(seconds * 60.0) as u32 {
             all.extend(p.tick(1.0 / 60.0, true));
         }
-        all.extend(p.up(1, middle(b), SCREEN, &Settings::default()).0);
+        all.extend(p.up(1, at, SCREEN, &Settings::default()).0);
         all
     }
 
@@ -369,7 +448,7 @@ mod tests {
         assert_eq!(press(&mut p, Button::Gear, 2.8), []);
         assert!(!p.is_open());
         // Пока занавес закрыт, время не идёт.
-        p.down(1, middle(Button::Gear), SCREEN);
+        p.down(1, gear_at(SCREEN), SCREEN);
         for _ in 0..600 {
             assert_eq!(p.tick(1.0 / 60.0, false), None);
         }
@@ -462,12 +541,12 @@ mod tests {
 
     #[test]
     fn buttons_do_not_overlap_and_stay_on_the_narrowest_screen() {
-        for p in [opened(), {
-            let mut p = Parent::new(3);
-            press(&mut p, Button::Gear, 3.1);
-            p
-        }] {
-            let all: Vec<_> = p.buttons().into_iter().map(area).collect();
+        let mut asked = Parent::new(3);
+        press(&mut asked, Button::Gear, 3.1);
+        let mut tablet = opened();
+        tablet.updates = true;
+        for p in [opened(), asked, tablet] {
+            let all: Vec<_> = p.buttons().into_iter().map(|b| p.area(b)).collect();
             for (i, a) in all.iter().enumerate() {
                 assert!(a.0 >= 240.0 && a.0 + a.2 <= 1680.0 && a.1 + a.3 <= 1080.0);
                 for b in &all[i + 1..] {
@@ -477,5 +556,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn update_buttons_are_only_where_the_game_updates_itself() {
+        let mut p = opened();
+        assert!(!p.buttons().contains(&Button::Renew));
+        p.updates = true;
+        assert_eq!(press(&mut p, Button::Auto, 0.1), [Decision::Auto]);
+        assert_eq!(press(&mut p, Button::Renew, 0.1), [Decision::Renew]);
+        assert!(p.is_open(), "настройки остаются на экране");
     }
 }

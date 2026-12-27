@@ -1,7 +1,8 @@
 //! Значок шестерёнки, пример и настройки взрослого.
 
 use crate::art::Town;
-use crate::parent::{area, channel_row, gear_at, Button, Parent, CHANNELS};
+use crate::parent::{gear_at, Button, Parent, CHANNELS};
+use crate::update::Offered;
 use gorodok_core::day::{Channel, Settings, LOUDEST};
 use kit::gfx::{colors, Painter};
 use macroquad::color::Color;
@@ -23,8 +24,16 @@ fn name(c: Channel) -> &'static str {
     }
 }
 
+/// Что сказать взрослому об обновлениях.
+pub struct News {
+    pub status: String,
+    pub auto: bool,
+    pub offered: Offered,
+}
+
 /// Значок в углу: бледный, чтобы не звал ребёнка. Пока его держат, вокруг растёт кольцо.
-pub fn gear(painter: &mut Painter, art: &Town, parent: &Parent) {
+/// Точка на нём (`fresh`): новая версия игры ждёт взрослого.
+pub fn gear(painter: &mut Painter, art: &Town, parent: &Parent, fresh: bool) {
     let (x, y) = gear_at(painter.view().visible());
     let part = match parent.held() {
         Some((Button::Gear, part)) => part,
@@ -44,6 +53,10 @@ pub fn gear(painter: &mut Painter, art: &Town, parent: &Parent) {
         (x, y),
         tint,
     );
+    if fresh {
+        painter.disc(x + 22.0, y - 22.0, 11.0, Color::new(1.0, 0.97, 0.88, 0.9));
+        painter.disc(x + 22.0, y - 22.0, 8.0, CHOSEN);
+    }
     progress(painter, x, y, 45.0, part);
 }
 
@@ -65,7 +78,7 @@ fn button(
     size: f32,
     color: Color,
 ) {
-    let (x, y, w, h) = area(b);
+    let (x, y, w, h) = parent.area(b);
     let held = parent.held().filter(|(h, _)| *h == b);
     let down = if held.is_some() { 4.0 } else { 0.0 };
     painter.round_rect(x, y + 6.0, w, h, 22.0, Color::new(0.45, 0.32, 0.2, 1.0));
@@ -88,8 +101,16 @@ fn panel(painter: &mut Painter, x: f32, y: f32, w: f32, h: f32) {
 }
 
 /// Пример или настройки поверх остановленной игры. `about` это строка внизу настроек.
-pub fn parent(painter: &mut Painter, art: &Town, p: &Parent, now: &Settings, about: &str) {
+pub fn parent(
+    painter: &mut Painter,
+    art: &Town,
+    p: &Parent,
+    now: &Settings,
+    news: Option<News>,
+    about: &str,
+) {
     let font = &art.font;
+    let rows = p.rows();
     if let Some(q) = p.puzzle() {
         panel(painter, 500.0, 270.0, 920.0, 530.0);
         painter.text(font, "Для взрослых", 960.0, 350.0, 44.0, QUIET, 0.5);
@@ -102,11 +123,20 @@ pub fn parent(painter: &mut Painter, art: &Town, p: &Parent, now: &Settings, abo
         return;
     }
     panel(painter, 330.0, 40.0, 1260.0, 1000.0);
-    painter.text(font, "Настройки для взрослых", 960.0, 126.0, 52.0, INK, 0.5);
+    painter.text(
+        font,
+        "Настройки для взрослых",
+        960.0,
+        rows.title,
+        52.0,
+        INK,
+        0.5,
+    );
     let line = |painter: &mut Painter, text: &str, top: f32| {
-        painter.text(font, text, 400.0, top + 61.0, 42.0, INK, 0.0);
+        let base = top + rows.height / 2.0 + 15.0;
+        painter.text(font, text, 400.0, base, 42.0, INK, 0.0);
     };
-    line(painter, "Писем в день", 180.0);
+    line(painter, "Писем в день", rows.letters);
     for n in 1..=3 {
         let color = if now.letters == n { CHOSEN } else { PLAIN };
         button(
@@ -120,7 +150,7 @@ pub fn parent(painter: &mut Painter, art: &Town, p: &Parent, now: &Settings, abo
         );
     }
     for c in CHANNELS {
-        let top = channel_row(c);
+        let top = rows.channel(c);
         line(painter, name(c), top);
         let volume = now.volume(c);
         let color = |live: bool| if live { PLAIN } else { PALE };
@@ -144,10 +174,11 @@ pub fn parent(painter: &mut Painter, art: &Town, p: &Parent, now: &Settings, abo
         );
         for i in 0..LOUDEST {
             // Столбики растут слева направо.
-            let h = 30.0 + 12.0 * i as f32;
+            let part = i as f32 / (LOUDEST - 1) as f32;
+            let h = (rows.height - 14.0) * (0.385 + 0.615 * part);
             let color = if i < volume { CHOSEN } else { PLAIN };
             let x = 1016.0 + 72.0 * i as f32;
-            painter.round_rect(x, top + 86.0 - h, 52.0, h, 10.0, color);
+            painter.round_rect(x, top + rows.height - 6.0 - h, 52.0, h, 10.0, color);
         }
     }
     let wake = if p.asleep { PLAIN } else { PALE };
@@ -161,6 +192,20 @@ pub fn parent(painter: &mut Painter, art: &Town, p: &Parent, now: &Settings, abo
         button(painter, art, p, b, text, 40.0, color);
     }
     let hint = "Красные кнопки держат пять секунд. Марки сотрёт только «Стереть всю игру».";
-    painter.text(font, hint, 960.0, 882.0, 26.0, QUIET, 0.5);
+    painter.text(font, hint, 960.0, rows.hint, 26.0, QUIET, 0.5);
+    if let Some(n) = news {
+        painter.text(font, &n.status, 960.0, rows.status, 34.0, INK, 0.5);
+        let auto = format!(
+            "Проверять обновления: {}",
+            if n.auto { "да" } else { "нет" }
+        );
+        button(painter, art, p, Button::Auto, &auto, 36.0, PLAIN);
+        let (text, color) = match n.offered {
+            Offered::Check => ("Проверить сейчас", PLAIN),
+            Offered::Install => ("Обновить", CHOSEN),
+            Offered::Wait => ("Подождите", PALE),
+        };
+        button(painter, art, p, Button::Renew, text, 36.0, color);
+    }
     painter.text(font, about, 960.0, 1024.0, 22.0, QUIET, 0.5);
 }

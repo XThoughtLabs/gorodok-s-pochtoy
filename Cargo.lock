@@ -34,14 +34,14 @@ dependencies = [
 
 [[package]]
 name = "arcades"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "contract",
 ]
 
 [[package]]
 name = "arcades-demo"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arcades",
  "arcades-view",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "arcades-view"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arcades",
  "contract",
@@ -172,7 +172,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "contract"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "core-foundation-sys"
@@ -293,7 +293,7 @@ checksum = "9e05e7e6723e3455f4818c7b26e855439f7546cf617ef669d1adedb8669e5cb9"
 
 [[package]]
 name = "gorodok"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arcades-view",
  "audrey",
@@ -302,12 +302,13 @@ dependencies = [
  "gorodok-core",
  "kit",
  "macroquad",
+ "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "gorodok-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arcades",
  "contract",
@@ -396,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "kit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "contract",
  "image",
@@ -727,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "tools"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arcades-view",
  "gorodok-core",

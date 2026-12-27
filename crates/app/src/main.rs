@@ -18,6 +18,7 @@ mod motion;
 mod parent;
 mod stage;
 mod title;
+mod update;
 mod view;
 mod voice;
 mod zastavka;
@@ -50,6 +51,7 @@ use parent::Decision;
 use stage::Stage;
 use std::time::{Duration, Instant};
 use title::Title;
+use update::Updates;
 use voice::Voice;
 
 /// Цвет до загрузки картинок: заставка выходит из этой же темноты.
@@ -70,7 +72,7 @@ const STATUS_EVERY_STEPS: u64 = 600;
 
 fn conf() -> Conf {
     Conf {
-        window_title: "Городок с почтой (проба)".to_string(),
+        window_title: "Городок с почтой".to_string(),
         window_width: 1280,
         window_height: 720,
         high_dpi: true,
@@ -228,6 +230,12 @@ impl Curtain {
     }
 }
 
+/// Сеть и установка обновлений на этом устройстве.
+#[cfg(target_os = "android")]
+type Net = update::Tablet;
+#[cfg(not(target_os = "android"))]
+type Net = update::NoNet;
+
 /// Кольцо на земле в том месте, куда нажали.
 struct Ripple {
     at: Point,
@@ -272,6 +280,8 @@ struct Shell {
     loaded: LoadStatus,
     /// Взрослый замок и настройки.
     parent: parent::Parent,
+    /// Обновления через интернет. На компьютере их нет.
+    updates: Option<Updates<Net>>,
     /// Сколько ещё звучит проба громкости голоса.
     sample_left: f32,
     /// Взрослый вышел из игры.
@@ -693,7 +703,27 @@ impl Shell {
                     self.tune();
                 }
             }
+            Decision::Auto => {
+                if let Some(u) = &mut self.updates {
+                    u.set_auto(!u.auto());
+                }
+            }
+            Decision::Renew => {
+                if let Some(u) = &mut self.updates {
+                    u.press();
+                }
+            }
             Decision::Quit => self.quit = true,
+        }
+    }
+
+    /// Ход обновлений. Идёт и под открытыми настройками.
+    fn update_tick(&mut self, seconds: f32) {
+        let today = self.date.unwrap_or_else(dates::today);
+        if let Some(u) = &mut self.updates {
+            for line in u.tick(seconds, today) {
+                self.journal.line(&format!("obnovlenie: {line}"));
+            }
         }
     }
 
@@ -734,7 +764,7 @@ impl Shell {
         };
         format!(
             "Городок с почтой, версия {}. Голоса синтезированы.{trouble}",
-            env!("CARGO_PKG_VERSION")
+            update::Version::own()
         )
     }
 
@@ -794,9 +824,15 @@ impl Shell {
         }
         if self.parent.is_open() {
             let now = &self.game.life().settings;
-            view::parent(painter, &self.town, &self.parent, now, &self.about());
+            let news = self.updates.as_ref().map(|u| view::News {
+                status: u.status(),
+                auto: u.auto(),
+                offered: u.offered(),
+            });
+            view::parent(painter, &self.town, &self.parent, now, news, &self.about());
         } else if self.calm() {
-            view::gear(painter, &self.town, &self.parent);
+            let fresh = self.updates.as_ref().is_some_and(Updates::fresh);
+            view::gear(painter, &self.town, &self.parent, fresh);
         }
         let alpha = self.curtain.alpha();
         if alpha > 0.0 {
@@ -1077,6 +1113,7 @@ async fn main() {
         save_failed: false,
         loaded,
         parent: parent::Parent::new(dates::seed()),
+        updates: update::on_this_device(&dir),
         sample_left: 0.0,
         quit: false,
         journal,
@@ -1084,6 +1121,7 @@ async fn main() {
         taps: 0,
         rooms_opened: 0,
     };
+    shell.parent.updates = shell.updates.is_some();
     shell.tune();
     shell.tell_date();
     shell.begin();
@@ -1124,6 +1162,9 @@ async fn main() {
                             t.resumed();
                         }
                         shell.journal.line("vozvrat");
+                        if let Some(u) = &mut shell.updates {
+                            u.resumed();
+                        }
                         // Пока игра спала, мог наступить другой день.
                         shell.tell_date();
                         shell.tell(Input::Resume);
@@ -1195,6 +1236,7 @@ async fn main() {
                 }
                 shell.decide(d);
             }
+            shell.update_tick(seconds);
             // Под настройками игра стоит, только музыка играет дальше.
             if shell.parent.is_open() {
                 shell.sample_tick(seconds);
@@ -1437,9 +1479,28 @@ mod asset_tests {
     /// Компилятор Java в образе сборки читает файл как ASCII: русская буква даже в
     /// пояснении останавливает сборку APK.
     #[test]
-    fn java_insert_has_only_ascii() {
-        let java = root().join("crates/kit/java/MainActivityInject.java");
-        assert!(std::fs::read_to_string(java).unwrap().is_ascii());
+    fn java_files_have_only_ascii() {
+        let folder = std::fs::read_dir(root().join("crates/kit/java")).unwrap();
+        let files: Vec<_> = folder.map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 3);
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.is_ascii(), "{file:?}");
+        }
+    }
+
+    /// Android ставит новую версию поверх прежней, только если её номер больше.
+    #[test]
+    fn version_is_the_same_everywhere() {
+        let own = crate::update::Version::own();
+        assert_eq!(env!("CARGO_PKG_VERSION"), format!("{own}.0"));
+        let manifest = include_str!("../Cargo.toml");
+        for line in [
+            format!("version_name = \"{own}\"\n"),
+            format!("version_code = {}\n", own.code()),
+        ] {
+            assert!(manifest.contains(&line), "в Cargo.toml нет строки {line}");
+        }
     }
 }
 
