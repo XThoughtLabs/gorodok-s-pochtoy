@@ -28,8 +28,8 @@ package_name = "io.github.xthoughtlabs.gorodok"
 label = "Городок с почтой"
 # Версия здесь, номер для Android и версия в общем Cargo.toml меняются вместе: номер это
 # первая часть версии, умноженная на тысячу, плюс вторая. Согласие проверяет тест.
-version_name = "1.1"
-version_code = 1001
+version_name = "1.2"
+version_code = 1002
 android_version = 35
 target_sdk_version = 29
 min_sdk_version = 29
@@ -44,6 +44,9 @@ fullscreen = true
 
 [package.metadata.android.activity_attributes]
 "android:screenOrientation" = "sensorLandscape"
+# Окно игры одно на весь аппарат. Если открыть игру кнопкой «Открыть» после установки, а потом
+# значком, Android без этой строки заводит второе окно, а движок второго не выносит и падает.
+"android:launchMode" = "singleTask"
 
 # Только для обновлений: скачать файл, узнать, что сеть бесплатная, отдать файл системе.
 [[package.metadata.android.permission]]

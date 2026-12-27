@@ -45,7 +45,7 @@ docker run --rm --network none -v "$PWD":/src gorodok-apk bash -c "
     aapt2 dump badging $apk | grep -E \"package:|[sS]dkVersion|application-label:|native-code|uses-permission\"
     echo '-- библиотеки:'; unzip -l $apk | grep -E 'lib/.*\.so' 
     echo '-- файлов игры:'; unzip -l $apk | grep -c 'assets/'
-    echo '-- манифест:'; aapt2 dump xmltree --file AndroidManifest.xml $apk | grep -E 'allowBackup|screenOrientation|configChanges|E: ' || true
+    echo '-- манифест:'; aapt2 dump xmltree --file AndroidManifest.xml $apk | grep -E 'allowBackup|screenOrientation|launchMode|configChanges|E: ' || true
 "
 sha256sum "$apk"
 ls -la "$apk"

@@ -7,8 +7,15 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     $env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
 }
 
+# В программу попадают пути к файлам библиотек, а в них имя пользователя компьютера.
+# Программу скачивают все, поэтому путь заменяется.
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$prezhnie = $env:RUSTFLAGS
+$env:RUSTFLAGS = "$prezhnie --remap-path-prefix=$cargo=cargo".Trim()
 cargo build --release -p gorodok
-if ($LASTEXITCODE -ne 0) { throw 'Сборка не прошла' }
+$itog = $LASTEXITCODE
+$env:RUSTFLAGS = $prezhnie
+if ($itog -ne 0) { throw 'Сборка не прошла' }
 
 $out = 'dist\windows'
 # Открытую игру не ломаем: Windows не даст заменить программу, а картинки уже пропали бы.

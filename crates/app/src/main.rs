@@ -1509,12 +1509,12 @@ mod asset_tests {
         }
     }
 
-    /// Android ставит новую версию поверх прежней, только если её номер больше.
     #[test]
     fn icon_is_whole() {
         super::icon();
     }
 
+    /// Android ставит новую версию поверх прежней, только если её номер больше.
     #[test]
     fn version_is_the_same_everywhere() {
         let own = crate::update::Version::own();
