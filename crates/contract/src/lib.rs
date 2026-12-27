@@ -198,9 +198,25 @@ pub enum TargetRuleError {
     TooClose(TargetId, TargetId),
 }
 
+/// Поляна: поле, по которому водят пальцем. В неё не входит только самый край экрана: там
+/// планшет держат, и чужой палец перебил бы того, кто рисует.
+pub const MEADOW: Shape = Shape::Rect {
+    x: 120,
+    y: 0,
+    w: CANVAS_W - 240,
+    h: CANVAS_H,
+};
+
 /// Проверяет набор одновременно активных целей по правилу Д2: каждая не меньше
 /// 160 точек, зазоры не меньше 40, всё внутри безопасной области.
+///
+/// Последней может стоять поляна [`MEADOW`]: начинать можно почти с любого места, а
+/// остальные цели лежат поверх неё.
 pub fn check_targets(targets: &[Target]) -> Result<(), TargetRuleError> {
+    let targets = match targets {
+        [rest @ .., last] if last.shape == MEADOW => rest,
+        all => all,
+    };
     for t in targets {
         let (x, y, w, h) = t.shape.bounds();
         if w < MIN_TARGET || h < MIN_TARGET {
@@ -304,6 +320,17 @@ mod tests {
             check_targets(&[rect(1, 300, 921, 160, 160)]),
             Err(TargetRuleError::OutsideSafeArea(TargetId(1)))
         );
+    }
+
+    #[test]
+    fn meadow_may_lie_under_the_others_but_not_over_them() {
+        let button = rect(1, 300, 300, 160, 160);
+        let ground = Target {
+            shape: MEADOW,
+            ..button
+        };
+        assert_eq!(check_targets(&[button, ground]), Ok(()));
+        assert!(check_targets(&[ground, button]).is_err());
     }
 
     #[test]

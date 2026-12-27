@@ -1,111 +1,148 @@
-//! Любая аркада вместе со своей сценой под одним именем: программе пробы всё
-//! равно, какая из них запущена.
+//! Любая из тридцати шести игр вместе со своей сценой. Правила, подсказка и похвала те же,
+//! что в городке: их ведёт ядро игры.
 
-use arcades::karusel::ZavediKarusel;
-use arcades::orehopad::Orehopad;
-use arcades::pirozhki::Pirozhki;
-use arcades::podushki::PoPodushkam;
-use arcades::sad::PoleySad;
-use arcades::shar::PoletNaShare;
 use arcades_view::holst::Holst;
-use arcades_view::resursy::Arkada;
-use arcades_view::{karusel, orehopad, pirozhki, podushki, sad, shar};
-use contract::{Action, Event, Game, Rng, Status, Target, TargetId};
+use arcades_view::{karusel, mini, obshchee, orehopad, pirozhki, podushki, sad, shar};
+use contract::{Event, Game};
+use gorodok_core::arcade::{self, Arcade, Play, Rules};
+use gorodok_core::content::Resident;
+use std::collections::HashMap;
 
-pub trait Zapushchennaya {
-    fn act(&mut self, id: TargetId, rng: &mut dyn Rng) -> Vec<Event>;
-    fn step(&mut self, rng: &mut dyn Rng) -> Vec<Event>;
-    fn targets(&self) -> Vec<Target>;
-    fn hint(&self) -> Option<TargetId>;
-    fn proydena(&self) -> bool;
-    /// `dt`: длительность кадра, `vremya`: секунд с начала игры.
-    fn narisovat(&mut self, h: &mut dyn Holst, dt: f32, vremya: f32);
+/// Рисует игру: холст, правила, длительность кадра и секунды с начала.
+type Risunok = Box<dyn FnMut(&mut dyn Holst, &Rules, f32, f32)>;
+
+pub struct Igra {
+    pub pravila: Arcade,
+    risunok: Risunok,
+    /// Сколько раз уже звучало каждое событие: по этому звуки чередуются.
+    zvuchalo: HashMap<&'static str, usize>,
 }
 
-/// Правила и рисование по ним.
-struct SoStsenoy<G, R> {
-    pravila: G,
-    risunok: R,
+impl Igra {
+    /// Начинает игру; вторым возвращаются события её старта.
+    pub fn novaya(p: Play, stupen: u8, zerno: u32) -> (Igra, Vec<Event>) {
+        let (pravila, sobytiya) = Arcade::new(p, stupen.saturating_sub(1), zerno, false);
+        let igra = Igra {
+            pravila,
+            risunok: risunok(p),
+            zvuchalo: HashMap::new(),
+        };
+        (igra, sobytiya)
+    }
+
+    /// Звук события; `None`, если оно беззвучное.
+    pub fn zvuk(&mut self, p: Play, s: &Event) -> Option<&'static str> {
+        let raz = self.zvuchalo.entry(s.code).or_default();
+        let kod = arcade::sound(p, s, *raz)?;
+        *raz += 1;
+        Some(kod)
+    }
+
+    pub fn narisovat(&mut self, h: &mut dyn Holst, dt: f32) {
+        let a = &self.pravila;
+        let vremya = a.seconds();
+        (self.risunok)(h, a.rules(), dt, vremya);
+        let doroga = a.hand_path();
+        if doroga.len() > 1 {
+            obshchee::ruka_po_doroge(h, &doroga, vremya);
+        } else if let Some(t) = a.targets().iter().find(|t| Some(t.id) == a.hint()) {
+            obshchee::podskazka(h, &t.shape, vremya);
+        }
+        if let Some(t) = a.praise() {
+            obshchee::pohvala(h, t);
+        }
+        obshchee::knopka_nazad(h);
+    }
 }
 
-impl<G, R> Zapushchennaya for SoStsenoy<G, R>
-where
-    G: Game,
-    R: FnMut(&mut dyn Holst, &G::View, f32, f32),
-{
-    fn act(&mut self, id: TargetId, rng: &mut dyn Rng) -> Vec<Event> {
-        self.pravila.act(Action::Target(id), rng)
-    }
-    fn step(&mut self, rng: &mut dyn Rng) -> Vec<Event> {
-        self.pravila.step(rng)
-    }
-    fn targets(&self) -> Vec<Target> {
-        self.pravila.targets()
-    }
-    fn hint(&self) -> Option<TargetId> {
-        self.pravila.hint()
-    }
-    fn proydena(&self) -> bool {
-        matches!(self.pravila.status(), Status::Finished { .. })
-    }
-    fn narisovat(&mut self, h: &mut dyn Holst, dt: f32, vremya: f32) {
-        (self.risunok)(h, self.pravila.view(), dt, vremya);
-    }
-}
-
-fn nachat<G: Game + 'static>(
-    mut pravila: G,
-    risunok: impl FnMut(&mut dyn Holst, &G::View, f32, f32) + 'static,
-    arkada: &Arkada,
-    stupen: u8,
-    rng: &mut dyn Rng,
-) -> (Box<dyn Zapushchennaya>, Vec<Event>) {
-    let sobytiya = pravila.start(stupen, arkada.chisla, rng);
-    (Box::new(SoStsenoy { pravila, risunok }), sobytiya)
-}
-
-/// Начинает аркаду; вторым возвращаются события её старта.
-pub fn zapustit(arkada: &Arkada, stupen: u8, rng: &mut dyn Rng) -> (Box<dyn Zapushchennaya>, Vec<Event>) {
-    /// У каждой аркады своя сцена, а запускаются они одинаково.
-    macro_rules! so_stsenoy {
-        ($stsena:ty, $pravila:expr) => {{
-            let mut stsena = <$stsena>::default();
-            let risunok = move |h: &mut dyn Holst, v: &_, dt: f32, vremya: f32| {
-                stsena.obnovit(v, dt);
-                stsena.narisovat(h, v, vremya);
-            };
-            nachat($pravila, risunok, arkada, stupen, rng)
+/// У каждой игры своя сцена, а рисуются они одинаково.
+fn risunok(p: Play) -> Risunok {
+    macro_rules! stsena {
+        ($stsena:expr, $vid:path) => {{
+            let mut s = $stsena;
+            Box::new(move |h, pravila, dt, vremya| {
+                if let $vid(g) = pravila {
+                    s.obnovit(g.view(), dt);
+                    s.narisovat(h, g.view(), vremya);
+                }
+            })
         }};
     }
-    match arkada.kod {
-        "orehopad" => so_stsenoy!(orehopad::Stsena, Orehopad::new()),
-        "shar" => so_stsenoy!(shar::Stsena, PoletNaShare::new()),
-        "pirozhki" => so_stsenoy!(pirozhki::Stsena, Pirozhki::new()),
-        "sad" => so_stsenoy!(sad::Stsena, PoleySad::new()),
-        "karusel" => so_stsenoy!(karusel::Stsena, ZavediKarusel::new()),
-        "podushki" => so_stsenoy!(podushki::Stsena, PoPodushkam::new()),
-        drugoy => unreachable!("аркады «{drugoy}» нет в списке"),
+    if let Some(m) = p.mini() {
+        return stsena!(mini::Stsena::novaya(m), Rules::Mini);
+    }
+    match p.who {
+        Resident::Enot => stsena!(sad::Stsena::default(), Rules::Garden),
+        Resident::Belka => stsena!(orehopad::Stsena::default(), Rules::Nuts),
+        Resident::Yozh => stsena!(karusel::Stsena::default(), Rules::Carousel),
+        Resident::Kot => stsena!(pirozhki::Stsena::default(), Rules::Pies),
+        Resident::Drakonchik => stsena!(shar::Stsena::default(), Rules::Balloon),
+        Resident::Lenivets => stsena!(podushki::Stsena::default(), Rules::Pillows),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use arcades_view::resursy::ARKADY;
+    use arcades::mini::robot::Robot;
+    use arcades_view::holst::{Kartinka, Kukla, Tsvet};
     use contract::rng::Xorshift32;
 
-    #[test]
-    fn kazhdaya_arkada_iz_spiska_zapuskaetsya_i_prohoditsya() {
-        for a in &ARKADY {
-            let mut rng = Xorshift32::new(5);
-            let (mut igra, sobytiya) = zapustit(a, 2, &mut rng);
-            assert_eq!(sobytiya.len(), 2, "{}: старт и музыка", a.kod);
-            let mut shagov = 0;
-            while !igra.proydena() {
-                igra.step(&mut rng);
-                shagov += 1;
-                assert!(shagov < 60 * 60 * 10, "{}: игра не кончается", a.kod);
+    /// Проходит игру до конца похвалы. Прежние аркады кончаются и сами, в новых играет робот.
+    pub fn proyti(p: Play, mut shag: impl FnMut(&mut Igra, &[Event])) {
+        let (mut igra, mut sobytiya) = Igra::novaya(p, 2, 5);
+        let (mut robot, mut rng) = (Robot::novyy(true), Xorshift32::new(5));
+        for _ in 0..60 * 60 * 10 {
+            shag(&mut igra, &sobytiya);
+            if igra.pravila.over() {
+                return;
             }
+            sobytiya.clear();
+            if let Rules::Mini(m) = igra.pravila.rules() {
+                let zhest = robot.hod(m, &mut rng);
+                igra.pravila.finger(zhest.palets);
+                if let Some(id) = zhest.nazhal {
+                    sobytiya = igra.pravila.act(id);
+                }
+            }
+            sobytiya.extend(igra.pravila.step());
+        }
+        panic!("{p:?}: игра не кончается");
+    }
+
+    /// Холст, который только считает.
+    #[derive(Default)]
+    struct Schet(u32);
+
+    impl Holst for Schet {
+        fn pryamougolnik(&mut self, _: f32, _: f32, _: f32, _: f32, _: Tsvet) {
+            self.0 += 1;
+        }
+        fn kartinka(&mut self, _: &Kartinka) {
+            self.0 += 1;
+        }
+        fn kartinka_po_uglam(&mut self, _: &Kartinka, _: &[Tsvet; 4]) {
+            self.0 += 1;
+        }
+        fn kukla(&mut self, _: &Kukla) {
+            self.0 += 1;
+        }
+    }
+
+    #[test]
+    fn kazhdaya_igra_zapuskaetsya_risuetsya_i_prohoditsya() {
+        for p in Play::all() {
+            let mut shagov = 0;
+            proyti(p, |igra, sobytiya| {
+                assert!(shagov > 0 || !sobytiya.is_empty(), "{p:?}: старт и музыка");
+                shagov += 1;
+                if shagov % 60 == 0 {
+                    let mut h = Schet::default();
+                    igra.narisovat(&mut h, 1.0 / 60.0);
+                    // Фон, предметы и кнопка: сцена взята от этой игры.
+                    assert!(h.0 > 3, "{p:?}");
+                }
+            });
         }
     }
 }

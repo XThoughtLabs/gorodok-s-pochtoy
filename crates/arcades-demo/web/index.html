@@ -2,8 +2,8 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>Проба мини-аркад</title>
-<meta name="claude:search" content="Проба шести детских мини-игр из «Городка с почтой»: «Орехопад», где корзинка белки ловит падающие орехи, «Полёт на шаре», где дракончик летит за искорками, «Пирожки готовы», где румяный пирожок едет на доску, «Полей сад», где енот поливает поникшие кусты, «Заведи карусель», где ключ раскручивает карусель, и «По подушкам в кровать», где ленивец идёт спать. Играют мышью или пальцем, есть выбор из трёх ступеней и музыка, которая меняется по ходу игры.">
+<title>Проба мини-игр</title>
+<meta name="claude:search" content="Проба тридцати шести детских мини-игр из «Городка с почтой»: у енота, белки, ежа, кота, дракончика и ленивца по шесть игр. Протереть окно, поймать листочки, найти пару, собрать картинку, сосчитать, повторить мелодию, провести улитку домой и другие. Играют мышью или пальцем, герои говорят, у каждой игры своя музыка, есть три ступени трудности.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none}
@@ -38,6 +38,46 @@ canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none;touch-a
     });
   }
   document.addEventListener('contextmenu', e => e.preventDefault());
+}
+{
+  // Движок просит каждый файл отдельно, а лежат они пачками: адрес и файл строкой data:.
+  // Пачку скачиваем при первом файле из неё. Музыку держим только последней игры.
+  const spisok = fetch('paki.json').then(r => r.json()), paki = new Map();
+  const skachat = async imya => {
+    for (let raz = 0; ; raz++) {
+      try {
+        const r = await fetch(imya + '.json');
+        if (r.ok) return await r.json();
+      } catch (e) { /* сеть пропала, пробуем ещё */ }
+      if (raz === 3) throw new Error('нет ' + imya);
+      await new Promise(g => setTimeout(g, 1000 * (raz + 1)));
+    }
+  };
+  const vzyat = async adres => {
+    const imya = (await spisok)[adres];
+    if (!paki.has(imya)) {
+      if (imya.startsWith('igra-')) for (const k of paki.keys()) if (k.startsWith('igra-')) paki.delete(k);
+      paki.set(imya, skachat(imya));
+    }
+    try {
+      const stroka = atob((await paki.get(imya))[adres].split(',')[1]);
+      return Uint8Array.from(stroka, b => b.charCodeAt(0)).buffer;
+    } catch (e) {
+      paki.delete(imya);
+      throw e;
+    }
+  };
+  // Из запроса движку нужны только эти поля.
+  window.XMLHttpRequest = class {
+    open(_, adres) { this.adres = adres; }
+    send() {
+      const gotovo = (status, response) => {
+        Object.assign(this, { readyState: 4, status, response });
+        this.onreadystatechange();
+      };
+      vzyat(this.adres).then(b => gotovo(200, b), () => gotovo(404, null));
+    }
+  };
 }
 </script>
 <script src="dvizhok.js"></script>

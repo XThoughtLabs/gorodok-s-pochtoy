@@ -53,8 +53,6 @@ pub const EV_KONETS: &str = codes::FINISHED;
 /// Вся поляна игры как одна цель: на ней начинается движение, за которым игра идёт.
 /// Номер тот же, что у земли на площади: палец, который на ней просто лежит, уступает новому.
 pub const POLYANA: TargetId = TargetId(99);
-/// Верх поляны: выше стоит кнопка «назад».
-pub const POLYANA_VERH: i32 = 200;
 
 /// Середина поля игры по ширине: справа от него стоит хозяин.
 pub const POLE_X: i32 = 815;
@@ -343,12 +341,7 @@ fn tsel(id: u32, (x, y): (i32, i32), (w, h): (i32, i32), trigger: Trigger) -> Ta
 fn polyana() -> Target {
     Target {
         id: POLYANA,
-        shape: Shape::Rect {
-            x: contract::SAFE_X,
-            y: POLYANA_VERH,
-            w: contract::SAFE_W,
-            h: contract::SAFE_H - POLYANA_VERH,
-        },
+        shape: contract::MEADOW,
         trigger: Trigger::OnRelease,
     }
 }

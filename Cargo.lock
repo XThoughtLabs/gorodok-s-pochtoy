@@ -46,6 +46,7 @@ dependencies = [
  "arcades",
  "arcades-view",
  "contract",
+ "gorodok-core",
  "image",
  "kit",
  "macroquad",

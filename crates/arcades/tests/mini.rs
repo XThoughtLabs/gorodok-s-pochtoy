@@ -74,8 +74,8 @@ impl Robot {
 
 fn proverit_tseli(igra: &Mini) {
     let kod = igra.igra.kod;
-    let mut tseli = igra.targets();
-    tseli.push(Target {
+    // Кнопка «назад» стоит первой, как в самой игре: она лежит поверх поляны.
+    let mut tseli = vec![Target {
         id: TargetId(1000),
         shape: Shape::Circle {
             cx: 340,
@@ -83,8 +83,9 @@ fn proverit_tseli(igra: &Mini) {
             r: 80,
         },
         trigger: Trigger::OnRelease,
-    });
-    assert_eq!(check_targets(&tseli), Ok(()), "{kod}: {:?}", igra.pole);
+    }];
+    tseli.extend(igra.targets());
+    assert_eq!(check_targets(&tseli), Ok(()), "{kod}");
     if let Some(id) = igra.hint() {
         assert!(tseli.iter().any(|t| t.id == id), "{kod}: подсказка мимо");
         assert!(!igra.ruka().is_empty(), "{kod}: рука не знает, куда");

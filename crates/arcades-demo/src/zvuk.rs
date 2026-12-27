@@ -1,4 +1,4 @@
-//! Звук пробного запуска: звуки событий и музыка по этапам.
+//! Звук пробного запуска: звуки событий, слова хозяина и музыка по этапам.
 
 use arcades_view::muzyka::Sloi;
 use arcades_view::resursy::CHASTI_MUZYKI as CHASTI;
@@ -7,11 +7,15 @@ use macroquad::audio::{
 };
 use macroquad::experimental::coroutines::{start_coroutine, Coroutine};
 use macroquad::prelude::{load_file, next_frame};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// Музыка тише звуков событий, чтобы их было слышно.
 const GROMKOST_MUZYKI: f32 = 0.6;
+/// Пока хозяин говорит, музыка ещё тише.
+const POD_SLOVA: f32 = 0.45;
+/// Пауза между двумя фразами подряд.
+const MEZHDU: f32 = 0.25;
 
 /// Пять записей музыки одной аркады.
 #[derive(Clone)]
@@ -26,7 +30,8 @@ pub struct MuzykaArkady {
 /// по одному за кадр, поэтому игра в это время не замирает.
 pub struct Zvuki {
     papka: String,
-    sklad: Arc<Mutex<HashMap<String, Sound>>>,
+    /// Звук и сколько секунд он длится.
+    sklad: Arc<Mutex<HashMap<String, (Sound, f32)>>>,
 }
 
 impl Zvuki {
@@ -42,14 +47,16 @@ impl Zvuki {
         self.zagruzit(kody.into_iter().map(|k| format!("zvuki/{k}")).collect())
     }
 
-    /// Начинает читать музыку аркады; что уже прочитано, не читает снова.
-    pub fn zagruzit_muzyku(&self, arkada: &str) -> Coroutine<()> {
-        self.zagruzit(
-            CHASTI
-                .iter()
-                .map(|c| format!("muzyka/muz-{arkada}-{c}"))
-                .collect(),
-        )
+    /// Начинает читать музыку игры и записи хозяина; что уже прочитано, не читает снова.
+    /// Музыка и голоса прежней игры больше не нужны.
+    pub fn zagruzit_igru(&self, igra: &str, golosa: &[&str]) -> Coroutine<()> {
+        let muzyka = CHASTI.iter().map(|c| format!("muzyka/muz-{igra}-{c}"));
+        let golosa = golosa.iter().map(|k| format!("rech/{k}"));
+        let nuzhny: Vec<String> = muzyka.chain(golosa).collect();
+        if let Ok(mut s) = self.sklad.lock() {
+            s.retain(|imya, _| imya.starts_with("zvuki/") || nuzhny.contains(imya));
+        }
+        self.zagruzit(nuzhny)
     }
 
     fn zagruzit(&self, imena: Vec<String>) -> Coroutine<()> {
@@ -60,9 +67,10 @@ impl Zvuki {
                     continue;
                 }
                 if let Ok(bayty) = load_file(&format!("{papka}/{imya}.ogg")).await {
+                    let dlina = kit::ogg::check(&bayty).map_or(0.0, |i| i.seconds);
                     if let Some(zvuk) = razobrat(&bayty).await {
                         if let Ok(mut s) = sklad.lock() {
-                            s.insert(imya, zvuk);
+                            s.insert(imya, (zvuk, dlina));
                         }
                     }
                 }
@@ -72,7 +80,7 @@ impl Zvuki {
     }
 
     fn vzyat(&self, imya: &str) -> Option<Sound> {
-        self.sklad.lock().ok()?.get(imya).cloned()
+        Some(self.sklad.lock().ok()?.get(imya)?.0.clone())
     }
 
     pub fn sygrat(&self, kod: &str) {
@@ -95,6 +103,61 @@ impl Zvuki {
             petli: [chast(CHASTI[1])?, chast(CHASTI[2])?, chast(CHASTI[3])?],
             final_: chast(CHASTI[4])?,
         })
+    }
+}
+
+/// Слова хозяина: одна фраза за другой.
+#[derive(Default)]
+pub struct Golos {
+    ochered: VecDeque<&'static str>,
+    /// Что звучит и сколько секунд осталось.
+    idyot: Option<(Sound, f32)>,
+}
+
+impl Golos {
+    /// Говорит сразу: прежние слова смолкают.
+    pub fn skazat(&mut self, kod: &'static str) {
+        self.zamolchat();
+        self.ochered.push_back(kod);
+    }
+
+    /// Говорит вслед за прежними словами.
+    pub fn vsled(&mut self, kod: &'static str) {
+        self.ochered.push_back(kod);
+    }
+
+    pub fn govorit(&self) -> bool {
+        self.idyot.is_some() || !self.ochered.is_empty()
+    }
+
+    pub fn kadr(&mut self, dt: f32, zvuki: &Zvuki) {
+        if let Some((_, ostalos)) = &mut self.idyot {
+            *ostalos -= dt;
+            if *ostalos > 0.0 {
+                return;
+            }
+        }
+        self.idyot = None;
+        let Some(kod) = self.ochered.pop_front() else {
+            return;
+        };
+        let zapis = zvuki.sklad.lock().ok();
+        let Some((zvuk, dlina)) = zapis.and_then(|s| s.get(&format!("rech/{kod}")).cloned()) else {
+            return;
+        };
+        let gromkost = PlaySoundParams {
+            looped: false,
+            volume: 1.0,
+        };
+        play_sound(&zvuk, gromkost);
+        self.idyot = Some((zvuk, dlina + MEZHDU));
+    }
+
+    pub fn zamolchat(&mut self) {
+        self.ochered.clear();
+        if let Some((zvuk, _)) = self.idyot.take() {
+            stop_sound(&zvuk);
+        }
     }
 }
 
@@ -144,6 +207,8 @@ pub struct Muzykant {
     petli_idut: bool,
     konchena: bool,
     sloi: Sloi,
+    /// Громкость под слова хозяина.
+    pod_slova: f32,
 }
 
 impl Muzykant {
@@ -155,6 +220,7 @@ impl Muzykant {
             petli_idut: false,
             konchena: false,
             sloi: Sloi::default(),
+            pod_slova: 1.0,
         }
     }
 
@@ -169,9 +235,13 @@ impl Muzykant {
         self.sloi.uroven(n);
     }
 
-    pub fn kadr(&mut self, dt: f32) {
+    pub fn kadr(&mut self, dt: f32, govoryat: bool) {
         self.proshlo += dt;
-        let izmenilos = self.sloi.kadr(dt);
+        let nado = if govoryat { POD_SLOVA } else { 1.0 };
+        let bylo = self.pod_slova;
+        self.pod_slova += (nado - bylo).clamp(-3.0 * dt, 1.5 * dt);
+        let izmenilos = self.sloi.kadr(dt) || self.pod_slova != bylo;
+        let gromkost = self.pod_slova * GROMKOST_MUZYKI;
         let Some(m) = &self.muzyka else { return };
         if self.konchena {
             return;
@@ -183,14 +253,14 @@ impl Muzykant {
                     z,
                     PlaySoundParams {
                         looped: true,
-                        volume: g * GROMKOST_MUZYKI,
+                        volume: g * gromkost,
                     },
                 );
             }
             self.petli_idut = true;
         } else if self.petli_idut && izmenilos {
             for (z, g) in m.petli.iter().zip(self.sloi.gromkost) {
-                set_sound_volume(z, g * GROMKOST_MUZYKI);
+                set_sound_volume(z, g * gromkost);
             }
         }
     }

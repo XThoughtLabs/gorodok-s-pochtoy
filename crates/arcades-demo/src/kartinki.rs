@@ -21,10 +21,10 @@ impl Kartinki {
     /// Начинает читать картинки (пути от `assets/arcades`) и кукол. Куклы и
     /// картинки читаются сразу в несколько рядов: на странице в браузере
     /// каждый файл это отдельный запрос.
-    pub fn zagruzit(&self, kartinki: &[&'static str], kukly: &[&'static str]) -> Vec<Coroutine<()>> {
+    pub fn zagruzit(&self, kartinki: Vec<String>, kukly: &[&'static str]) -> Vec<Coroutine<()>> {
         const RYADOV: usize = 6;
-        let mut ryady: Vec<Vec<&'static str>> = vec![Vec::new(); RYADOV];
-        for (i, kod) in kartinki.iter().enumerate() {
+        let mut ryady: Vec<Vec<String>> = vec![Vec::new(); RYADOV];
+        for (i, kod) in kartinki.into_iter().enumerate() {
             ryady[i % RYADOV].push(kod);
         }
         let mut chtenie: Vec<_> = ryady
@@ -36,7 +36,7 @@ impl Kartinki {
                         match load_texture(&format!("arcades/{kod}")).await {
                             Ok(t) => {
                                 if let Ok(mut s) = sklad.lock() {
-                                    s.insert(kod.to_string(), t);
+                                    s.insert(kod, t);
                                 }
                             }
                             Err(e) => eprintln!("Нет картинки: {e}"),
@@ -60,6 +60,19 @@ impl Kartinki {
             })
         }));
         chtenie
+    }
+}
+
+impl Kartinki {
+    /// Начинает читать картинки одной игры или меню. Прежние такие картинки больше не нужны,
+    /// а те, что были с самого начала (`vsegda`), остаются.
+    pub fn smenit(&self, nuzhny: Vec<String>, vsegda: impl Fn(&str) -> bool) -> Vec<Coroutine<()>> {
+        let mut net = nuzhny.clone();
+        if let Ok(mut s) = self.kartinki.lock() {
+            s.retain(|kod, _| vsegda(kod) || nuzhny.contains(kod));
+            net.retain(|kod| !s.contains_key(kod));
+        }
+        self.zagruzit(net, &[])
     }
 }
 
