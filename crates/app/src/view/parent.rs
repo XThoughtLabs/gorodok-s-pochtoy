@@ -3,6 +3,7 @@
 use crate::art::Town;
 use crate::parent::{gear_at, Button, Parent, CHANNELS};
 use crate::update::Offered;
+use gorodok_core::circles::GAMES;
 use gorodok_core::day::{Channel, Settings, LOUDEST};
 use kit::gfx::{colors, Painter};
 use macroquad::color::Color;
@@ -21,6 +22,14 @@ fn name(c: Channel) -> &'static str {
         Channel::Voice => "Голоса",
         Channel::Music => "Музыка",
         Channel::Effects => "Звуки",
+    }
+}
+
+fn yes(on: bool) -> &'static str {
+    if on {
+        "да"
+    } else {
+        "нет"
     }
 }
 
@@ -182,9 +191,16 @@ pub fn parent(
         }
     }
     let wake = if p.asleep { PLAIN } else { PALE };
+    let (circle, live) = match p.next_circle {
+        Some(n) => (format!("Открыть круг {n} из {GAMES}"), DANGER),
+        None => ("Открыты все круги".to_string(), PALE),
+    };
+    let all_games = format!("Открыть все игры: {}", yes(p.all_games));
     for (b, text, color) in [
         (Button::Wake, "Разбудить городок", wake),
         (Button::Quit, "Выйти из игры", PLAIN),
+        (Button::NextCircle, &circle, live),
+        (Button::AllGames, &all_games, PLAIN),
         (Button::ResetDay, "Начать день заново", DANGER),
         (Button::ResetGame, "Стереть всю игру", DANGER),
         (Button::Close, "Вернуться в игру", CHOSEN),
@@ -195,10 +211,7 @@ pub fn parent(
     painter.text(font, hint, 960.0, rows.hint, 26.0, QUIET, 0.5);
     if let Some(n) = news {
         painter.text(font, &n.status, 960.0, rows.status, 34.0, INK, 0.5);
-        let auto = format!(
-            "Проверять обновления: {}",
-            if n.auto { "да" } else { "нет" }
-        );
+        let auto = format!("Проверять обновления: {}", yes(n.auto));
         button(painter, art, p, Button::Auto, &auto, 36.0, PLAIN);
         let (text, color) = match n.offered {
             Offered::Check => ("Проверить сейчас", PLAIN),

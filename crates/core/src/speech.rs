@@ -27,6 +27,8 @@ pub enum Cue {
     Gift(Resident),
     /// В комнате появляется картинка аркады.
     Ticket,
+    /// Круг мини-игр пройден: на площади праздник.
+    Party,
 }
 
 impl Talk {
@@ -37,7 +39,7 @@ impl Talk {
 
     /// Вместе с этими словами на площади появится награда: без них её не увидят.
     fn shows_reward(&self) -> bool {
-        matches!(self.cue, Some(Cue::Stamp(_) | Cue::Gift(_)))
+        matches!(self.cue, Some(Cue::Stamp(_) | Cue::Gift(_) | Cue::Party))
     }
 }
 

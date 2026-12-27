@@ -2095,6 +2095,68 @@ fn save_with_one_prank_a_day_is_still_read() {
 }
 
 /// Вечер пятого дня: письма доставлены, тележка на площади.
+/// Круг, в котором новая игра осталась только у этих жителей.
+fn circle_waits_for(snapshot: &mut Snapshot, left: &[Resident]) {
+    for r in Resident::ALL {
+        if !left.contains(&r) {
+            assert!(snapshot.life.keep.circles.pass(r, 1));
+        }
+    }
+}
+
+#[test]
+fn only_the_sloth_is_left_and_the_pigeon_says_so() {
+    let mut snapshot = free_play();
+    circle_waits_for(&mut snapshot, &[Resident::Lenivets]);
+    let mut s = Shell::new(Some(snapshot));
+    s.tap(town::PLAY);
+    assert_eq!(s.game.life().day.phase, Phase::Free);
+    s.visit(Resident::Kot);
+    s.solve(0);
+    s.log.clear();
+    s.tap(town::DOOR);
+    assert_eq!(s.game.life().day.phase, Phase::Evening);
+    assert!(s.log.contains(&Command::React(Actor::Sunset)));
+    // Вечером фонарик горит у него.
+    let mark = s.game.life().mark(Resident::Lenivets);
+    assert_eq!(mark, crate::circles::Mark::Lantern);
+}
+
+#[test]
+fn reminder_shows_the_house_with_a_lantern() {
+    let mut snapshot = free_play();
+    circle_waits_for(&mut snapshot, &[Resident::Yozh, Resident::Lenivets]);
+    let mut s = Shell::new(Some(snapshot));
+    s.tap(town::PLAY);
+    assert_eq!(s.lines().last(), Some(&"golub-zhdyom-gulyaem"));
+    s.steps(HINT);
+    assert_eq!(s.game.hint(), None, "сначала просто зовёт");
+    s.steps(2 * HINT);
+    assert_eq!(s.game.hint(), Some(town::house_target(Resident::Yozh)));
+}
+
+#[test]
+fn adult_opens_the_next_circle_or_all_the_games() {
+    let mut s = Shell::on_square();
+    let circles = |s: &Shell| s.saved.last().unwrap().life.keep.circles.clone();
+    s.send(Input::Pause);
+    s.send(Input::Resume);
+    s.send(Input::Parent(Parent::NextCircle));
+    s.send(Input::Pause);
+    let c = circles(&s);
+    assert_eq!((c.complete(), c.waiting().len()), (1, 6));
+    assert!(!c.party_due(), "праздник только за пройденное");
+    s.send(Input::Parent(Parent::AllGames(true)));
+    s.send(Input::Resume);
+    s.send(Input::Pause);
+    assert!(circles(&s).open_all);
+    assert_eq!(circles(&s).complete(), 1, "круг от этого не двигается");
+    s.send(Input::Parent(Parent::AllGames(false)));
+    s.send(Input::Resume);
+    s.send(Input::Pause);
+    assert!(!circles(&s).open_all);
+}
+
 fn at_sunset() -> Snapshot {
     let mut snapshot = free_play();
     snapshot.life.day = Day {

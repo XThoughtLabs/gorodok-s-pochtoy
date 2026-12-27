@@ -3,7 +3,7 @@
 //! Здесь только правила: кому сегодня письма, сколько игр сыграно, что будет после
 //! награды. Когда что произошло, решает [`crate::game`].
 
-use crate::circles::Circles;
+use crate::circles::{Circles, Mark};
 use crate::content::Resident;
 use crate::tasks::{self, ROUNDS};
 use contract::rng::Xorshift32;
@@ -309,6 +309,16 @@ impl Life {
             if self.day.letters.len() >= most || others.is_empty() {
                 return;
             }
+            // Сначала письма тем, у кого ждёт новая мини-игра: так круг не застрянет.
+            let circles = &self.keep.circles;
+            let first: Vec<_> = others
+                .iter()
+                .copied()
+                .filter(|r| circles.new_game(*r).is_some())
+                .collect();
+            if !first.is_empty() {
+                others = first;
+            }
             let next = others[self.random(others.len())];
             self.day.letters.push(next);
         }
@@ -410,7 +420,29 @@ impl Life {
             next,
         };
         self.day.reward = Some(reward);
-        Some(reward)
+        self.evening_comes_early();
+        self.day.reward
+    }
+
+    /// Кругу мини-игр остался один Ленивец, а он ждёт вечером: вечер приходит сразу после
+    /// пройденного задания. Мини-игру проходят уже после награды, поэтому площадь перед
+    /// открытием спрашивает ещё раз.
+    pub fn evening_comes_early(&mut self) {
+        let due = self.keep.circles.evening_for_lenivets();
+        if let Some(reward) = self.day.reward.as_mut().filter(|_| due) {
+            reward.next = Phase::Evening;
+            self.day.prank = None;
+        }
+    }
+
+    /// Что горит над домом. Фонарик горит, только если туда можно ехать прямо сейчас: к
+    /// Ленивцу вечером, к остальным днём.
+    pub fn mark(&self, r: Resident) -> Mark {
+        let evening = self.day.phase == Phase::Evening;
+        match self.keep.circles.mark(r) {
+            Mark::Lantern if evening == r.at_home_by_day() => Mark::Tomorrow,
+            mark => mark,
+        }
     }
 
     /// Кто шалит следующим: утром и после каждой игры, кроме последней. Если до прежней
@@ -421,8 +453,13 @@ impl Life {
             return;
         }
         let (day, last) = (&self.day, self.keep.last_prank);
+        // Кого одного ждёт круг мини-игр, тот нужен дома.
+        let needed = self.keep.circles.last_one();
         let mut who = Resident::ALL.to_vec();
-        who.retain(|r| !day.letters.contains(r) && !day.pranksters.contains(r) && last != Some(*r));
+        who.retain(|r| {
+            let free = !day.letters.contains(r) && !day.pranksters.contains(r);
+            free && last != Some(*r) && needed != Some(*r)
+        });
         if !who.is_empty() {
             self.day.prank = Some(who[self.random(who.len())]);
         }
@@ -612,6 +649,112 @@ mod tests {
             step(&mut l, 0);
         }
         assert_eq!(l.keep.levels[Resident::Kot.index()].step, 3, "выше нет");
+    }
+
+    /// Круг, в котором новая игра осталась только у этих жителей.
+    fn circle_waits_for(l: &mut Life, left: &[Resident]) {
+        for r in Resident::ALL {
+            if !left.contains(&r) {
+                assert!(l.keep.circles.pass(r, 1));
+            }
+        }
+    }
+
+    #[test]
+    fn letters_go_first_to_those_the_circle_waits_for() {
+        use Resident::*;
+        for seed in 1..50 {
+            let mut l = life(2);
+            l.keep.rng = seed;
+            circle_waits_for(&mut l, &[Belka, Kot, Lenivets]);
+            l.morning(Some(1));
+            l.show_letters();
+            assert_eq!(l.day.letters.len(), MAX_ENVELOPES);
+            // Тот, кто с утра шалит, письма не ждёт.
+            for r in [Belka, Kot].into_iter().filter(|r| l.day.prank != Some(*r)) {
+                assert!(l.day.letters.contains(&r), "{r:?} ждёт новой игры");
+            }
+            assert!(!l.day.letters.contains(&Lenivets), "он днём спит");
+        }
+    }
+
+    #[test]
+    fn evening_comes_after_one_task_when_the_circle_waits_only_for_the_sloth() {
+        use Resident::*;
+        // Так с самого утра.
+        let mut l = life(3);
+        circle_waits_for(&mut l, &[Lenivets]);
+        l.morning(Some(1));
+        l.show_letters();
+        assert_eq!(l.day.phase, Phase::Choosing, "сначала одно задание");
+        assert_eq!(deliver(&mut l).next, Phase::Evening);
+        assert_eq!((l.day.phase, l.day.games), (Phase::Evening, 1));
+        assert_eq!(l.day.prank, None, "вечером не шалят");
+        // Предпоследнюю игру прошли уже после награды за задание.
+        let mut l = life(3);
+        circle_waits_for(&mut l, &[Kot, Lenivets]);
+        l.morning(Some(1));
+        l.show_letters();
+        l.enter(Kot);
+        assert_eq!(l.finish(0).unwrap().next, Phase::Choosing);
+        assert!(l.keep.circles.pass(Kot, 1));
+        l.evening_comes_early();
+        assert_eq!(l.reward_shown().unwrap().next, Phase::Evening);
+        // Игра у Ленивца сегодня уже была: день идёт как обычно.
+        let mut l = life(3);
+        circle_waits_for(&mut l, &[]);
+        circle_waits_for_second(&mut l);
+        assert_eq!(l.keep.circles.last_one(), Some(Lenivets));
+        assert_eq!(play(&mut l, Kot, 0).next, Phase::Choosing);
+    }
+
+    /// Все, кроме Ленивца, прошли и вторую игру, а его первая была сегодня.
+    fn circle_waits_for_second(l: &mut Life) {
+        let mut before = l.keep.circles.clone();
+        before.morning();
+        for r in Resident::ALL.into_iter().filter(|r| r.at_home_by_day()) {
+            assert!(before.pass(r, 2));
+        }
+        // Утро открыло бы день и Ленивцу, поэтому его игру отмечаем заново.
+        let mut today = serde_json::to_value(&before).unwrap();
+        today["today"] = serde_json::json!([true, true, true, true, true, true]);
+        l.keep.circles = serde_json::from_value(today).unwrap();
+    }
+
+    #[test]
+    fn the_last_one_of_the_circle_does_not_misbehave() {
+        for seed in 1..100 {
+            let mut l = life(1);
+            l.keep.rng = seed;
+            circle_waits_for(&mut l, &[Resident::Belka]);
+            l.morning(Some(1));
+            l.show_letters();
+            while l.day.phase != Phase::Evening {
+                assert_ne!(l.prank_due(), Some(Resident::Belka));
+                l.prank_begins();
+                play(&mut l, Resident::Kot, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn lantern_is_lit_only_where_one_can_go_now() {
+        use Resident::*;
+        let mut l = life(1);
+        circle_waits_for(&mut l, &[Kot, Lenivets]);
+        assert_eq!(l.mark(Yozh), Mark::Star);
+        assert_eq!(
+            [l.mark(Kot), l.mark(Lenivets)],
+            [Mark::Lantern, Mark::Tomorrow]
+        );
+        l.day.phase = Phase::Evening;
+        assert_eq!(
+            [l.mark(Kot), l.mark(Lenivets)],
+            [Mark::Tomorrow, Mark::Lantern]
+        );
+        l.day.phase = Phase::Free;
+        l.keep.circles.pass(Kot, 1);
+        assert!(Resident::ALL.iter().all(|r| l.mark(*r) != Mark::Lantern));
     }
 
     #[test]

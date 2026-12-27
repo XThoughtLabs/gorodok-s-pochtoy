@@ -1,6 +1,7 @@
 //! Рисование сцен по состоянию ядра. Ничего в игре не меняет.
 
 mod album;
+mod circles;
 mod evening;
 mod parent;
 mod prank;
@@ -202,7 +203,9 @@ impl Pen<'_> {
         if let Some(time) = self.m.talking(Speaker::Resident(r)) {
             return (anim::TALK, time);
         }
-        match (r, self.m.reactions.age(Actor::Resident(r), self.m.now)) {
+        let cheers = self.m.reactions.age(Actor::Party, self.m.now);
+        let glad = self.m.reactions.age(Actor::Resident(r), self.m.now);
+        match (r, glad.or(cheers)) {
             (Resident::Lenivets, Some(age)) if by_day => (anim::TALK, age),
             (_, Some(age)) => (anim::HAPPY, age),
             (Resident::Lenivets, None) if by_day => (anim::DOZE, own),
@@ -698,9 +701,11 @@ pub fn square(painter: &mut Painter, art: &Town, m: &Moment) {
     }
     pen.painter.set_shade(WHITE);
     pen.night_sky();
+    pen.marks();
     pen.letters();
     pen.corner_button();
     pen.new_gift();
+    pen.party();
     if let Some((x, y, w, r)) = pen.stamp(ALBUM.0, ALBUM.1) {
         pen.stamp_picture(x, y, w, r);
     }

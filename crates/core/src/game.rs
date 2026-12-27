@@ -151,6 +151,8 @@ pub enum Actor {
     Window(Resident),
     /// Всходит луна.
     Moon,
+    /// Круг мини-игр пройден: праздник на всей площади.
+    Party,
 }
 
 /// Команда оболочке.
@@ -611,6 +613,12 @@ impl Game {
                     out.push(Command::React(Actor::Gift(r)));
                     self.sound(content::GIFT, out);
                 }
+                Some(Cue::Party) => {
+                    self.life.keep.circles.party_shown();
+                    out.push(Command::React(Actor::Party));
+                    self.sound(content::PARTY, out);
+                    self.save(out);
+                }
                 None => {}
             }
             self.speech.started(op, talk);
@@ -859,6 +867,9 @@ impl Game {
         let rewarded = self.life.day.reward.is_some();
         if scene == Scene::Square && !rewarded && self.life.is_new_date(self.today) {
             self.life.morning(self.today);
+        }
+        if scene == Scene::Square {
+            self.life.evening_comes_early();
         }
         self.prank_waits(out);
         out.extend(self.speech.clear().map(Command::Cancel));
