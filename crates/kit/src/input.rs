@@ -78,6 +78,10 @@ impl EventHandler for Collector {
     }
 
     fn window_minimized_event(&mut self) {
+        // Подъём пальца в свёрнутую игру может не прийти. Кто и правда ещё лежит, отметится
+        // первым же движением.
+        self.fingers.clear();
+        self.button = None;
         self.events.push(RawInput::Paused);
     }
 
@@ -123,5 +127,24 @@ impl Input {
 impl Default for Input {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finger_lost_while_minimized_is_not_held_afterwards() {
+        let mut c = Collector {
+            dpi: 1.0,
+            ..Collector::default()
+        };
+        c.touch_event(TouchPhase::Started, 7, 10.0, 20.0);
+        c.mouse_button_down_event(MouseButton::Left, 1.0, 1.0);
+        c.window_minimized_event();
+        assert!(c.fingers.is_empty() && c.button.is_none());
+        c.touch_event(TouchPhase::Moved, 7, 11.0, 20.0);
+        assert_eq!(c.fingers.get(&7), Some(&(11.0, 20.0)));
     }
 }
