@@ -1,6 +1,7 @@
-//! Работа с точками картинок: уменьшение, рамка, удаление пурпурного фона.
+//! Работа с точками картинок: уменьшение, рамка, вырезание, подгонка фона.
 
 use image::{Rgba, RgbaImage};
+use std::collections::VecDeque;
 
 /// Уменьшает картинку, которая лежит на большом холсте в точке (x, y), в `k` раз.
 ///
@@ -96,6 +97,88 @@ fn bleed(img: &mut RgbaImage, passes: u32) {
     }
 }
 
+/// Возвращает краю фигуры его цвет, если там остался пурпурный отсвет фона.
+///
+/// Отсвет ищется только в полосе шириной `depth` у прозрачности и только там, где точка
+/// заметно пурпурнее ближайшей точки в глубине фигуры: щёки, нос и лиловые перья целы.
+/// Оттенок берётся из глубины, яркость и прозрачность остаются свои, поэтому тёмный
+/// контур не пропадает. Исходный файл не меняется.
+pub fn clean_edge(img: &RgbaImage, depth: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    let around = |x: u32, y: u32| {
+        [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)]
+            .into_iter()
+            .map(move |(dx, dy)| (x as i64 + dx, y as i64 + dy))
+            .filter(move |&(x, y)| x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
+            .map(|(x, y)| (x as u32, y as u32))
+    };
+    // Сколько шагов от точки до прозрачности; за краем картинки тоже прозрачно.
+    let mut from_edge = vec![u32::MAX; at(0, h)];
+    let mut queue = VecDeque::new();
+    for (x, y, p) in img.enumerate_pixels() {
+        let border = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+        if p.0[3] < 8 || border {
+            from_edge[at(x, y)] = u32::from(p.0[3] >= 8);
+            queue.push_back((x, y));
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        let next = from_edge[at(x, y)] + 1;
+        for (nx, ny) in around(x, y) {
+            if from_edge[at(nx, ny)] > next {
+                from_edge[at(nx, ny)] = next;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    // Каждой точке полосы ближайшая точка из глубины.
+    let mut inner: Vec<Option<(u32, u32)>> = vec![None; from_edge.len()];
+    for (x, y, p) in img.enumerate_pixels() {
+        if from_edge[at(x, y)] > depth && p.0[3] >= 250 {
+            inner[at(x, y)] = Some((x, y));
+            queue.push_back((x, y));
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        for (nx, ny) in around(x, y) {
+            if inner[at(nx, ny)].is_none() && img.get_pixel(nx, ny).0[3] >= 8 {
+                inner[at(nx, ny)] = inner[at(x, y)];
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    let rgb = |p: &Rgba<u8>| [p.0[0] as f32, p.0[1] as f32, p.0[2] as f32];
+    let light = |c: [f32; 3]| (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]).max(1.0);
+    let purple = |c: [f32; 3]| c[0].min(c[2]) - c[1];
+    let mut out = img.clone();
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let own = rgb(p);
+        let extra = purple(own);
+        // Пурпурный или, на рыжей шерсти, розоватый: синего почти столько же, сколько
+        // зелёного, а красного заметно больше. Белые усы сюда не попадают.
+        let suspect = extra > 3.0 || (own[0] - own[1] > 25.0 && own[2] > own[1] - 12.0);
+        if p.0[3] < 8 || from_edge[at(x, y)] > depth || !suspect {
+            continue;
+        }
+        let clean = match inner[at(x, y)].map(|(x, y)| rgb(img.get_pixel(x, y))) {
+            Some(deep) if extra / light(own) - purple(deep) / light(deep) < 0.1 => continue,
+            // Отсвет добавил красного и синего: своя яркость считается без него.
+            Some(deep) => {
+                let k = (light(own) - 0.41 * extra.max(0.0)).max(1.0) / light(deep);
+                // Сильно осветлённый тёмный цвет стал бы ярко-красным.
+                deep.map(|v| v * k.min(1.4))
+            }
+            // Тонкая прядь, глубины нет: лишнее просто вычитается.
+            None => [own[0] - extra.max(0.0), own[1], own[2] - extra.max(0.0)],
+        };
+        for (to, v) in p.0.iter_mut().zip(clean) {
+            *to = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 /// Рамка непрозрачных точек: x, y, ширина, высота. Пустая картинка даёт `None`.
 pub fn opaque_box(img: &RgbaImage) -> Option<(u32, u32, u32, u32)> {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
@@ -142,6 +225,97 @@ pub fn remove_magenta(img: &RgbaImage) -> RgbaImage {
         );
     }
     out
+}
+
+/// Оставляет только то, что внутри многоугольника; край сглаживается.
+pub fn keep_polygon(img: &RgbaImage, points: &[(f32, f32)]) -> RgbaImage {
+    const SUB: u32 = 4;
+    let inside = |x: f32, y: f32| {
+        let mut hit = false;
+        for (i, &(x1, y1)) in points.iter().enumerate() {
+            let (x2, y2) = points[(i + 1) % points.len()];
+            if (y1 > y) != (y2 > y) && x < x1 + (y - y1) / (y2 - y1) * (x2 - x1) {
+                hit = !hit;
+            }
+        }
+        hit
+    };
+    let mut out = img.clone();
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        if p.0[3] == 0 {
+            continue;
+        }
+        let mut n = 0;
+        for dy in 0..SUB {
+            for dx in 0..SUB {
+                let at = |v: u32, d: u32| v as f32 + (d as f32 + 0.5) / SUB as f32;
+                n += inside(at(x, dx), at(y, dy)) as u32;
+            }
+        }
+        p.0[3] = (p.0[3] as u32 * n / (SUB * SUB)) as u8;
+    }
+    out
+}
+
+/// Кривая для фона площади: высота на холсте игры и высота того же места на картинке,
+/// обе от 1080.
+const KNOTS: [(f32, f32); 4] = [(0.0, 0.0), (325.0, 230.0), (790.0, 830.0), (1080.0, 1080.0)];
+
+/// Подгоняет фон площади под расстановку домов.
+///
+/// На картинке кольцо дороги занимает по высоте от 230 до 830 точек холста, а дома
+/// верхнего и нижнего ряда стоят ближе. Поэтому середина сжимается по высоте, а трава
+/// сверху и снизу растягивается; переходы плавные. Ширина не меняется.
+pub fn fit_square(img: &RgbaImage) -> RgbaImage {
+    let (w, h) = (1536u32, 864u32);
+    let mut out = RgbaImage::new(w, h);
+    let (sw, sh) = (img.width() as f32, img.height() as f32);
+    for y in 0..h {
+        let v = monotone(&KNOTS, (y as f32 + 0.5) * 1080.0 / h as f32) * sh / 1080.0 - 0.5;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) * sw / w as f32 - 0.5;
+            out.put_pixel(x, y, sample(img, u, v));
+        }
+    }
+    out
+}
+
+/// Плавная возрастающая кривая через точки (кубические отрезки Эрмита).
+fn monotone(knots: &[(f32, f32)], x: f32) -> f32 {
+    let slope = |i: usize| (knots[i + 1].1 - knots[i].1) / (knots[i + 1].0 - knots[i].0);
+    let last = knots.len() - 2;
+    let tangent = |i: usize| match i {
+        0 => slope(0),
+        i if i > last => slope(last),
+        // Среднее гармоническое не даёт кривой пойти вспять.
+        i => 2.0 / (1.0 / slope(i - 1) + 1.0 / slope(i)),
+    };
+    let i = (0..=last).rfind(|&i| x >= knots[i].0).unwrap_or(0);
+    let step = knots[i + 1].0 - knots[i].0;
+    let t = ((x - knots[i].0) / step).clamp(0.0, 1.0);
+    let (t2, t3) = (t * t, t * t * t);
+    knots[i].1 * (2.0 * t3 - 3.0 * t2 + 1.0)
+        + knots[i + 1].1 * (3.0 * t2 - 2.0 * t3)
+        + step * (tangent(i) * (t3 - 2.0 * t2 + t) + tangent(i + 1) * (t3 - t2))
+}
+
+/// Цвет непрозрачной картинки между точками.
+fn sample(img: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
+    let clamp = |v: f32, n: u32| (v.max(0.0) as u32).min(n - 1);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |dx: f32, dy: f32| {
+        img.get_pixel(clamp(x0 + dx, img.width()), clamp(y0 + dy, img.height()))
+            .0
+    };
+    let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
+    let mut out = [0u8; 4];
+    for (i, o) in out.iter_mut().enumerate() {
+        let top = a[i] as f32 * (1.0 - fx) + b[i] as f32 * fx;
+        let low = c[i] as f32 * (1.0 - fx) + d[i] as f32 * fx;
+        *o = (top * (1.0 - fy) + low * fy).round() as u8;
+    }
+    Rgba(out)
 }
 
 #[cfg(test)]
@@ -192,5 +366,55 @@ mod tests {
         let out = remove_magenta(&img);
         assert_eq!(out.get_pixel(0, 0).0[3], 0);
         assert_eq!(out.get_pixel(1, 0).0, [150, 100, 60, 255]);
+    }
+
+    #[test]
+    fn polygon_keeps_inside_and_drops_outside() {
+        let img = RgbaImage::from_pixel(20, 20, Rgba([9, 9, 9, 200]));
+        let cut = keep_polygon(&img, &[(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0)]);
+        assert_eq!(cut.get_pixel(10, 10).0[3], 200);
+        assert_eq!(cut.get_pixel(2, 10).0[3], 0);
+        assert_eq!(cut.get_pixel(17, 17).0[3], 0);
+    }
+
+    #[test]
+    fn purple_edge_takes_the_colour_from_inside_and_the_rest_stays() {
+        let fur = Rgba([180, 90, 40, 255]);
+        let cheek = Rgba([230, 150, 170, 255]);
+        let mut img = RgbaImage::new(40, 40);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            if (5..35).contains(&x) && (5..35).contains(&y) {
+                let edge = x < 7;
+                *p = if edge { Rgba([190, 70, 120, 200]) } else { fur };
+            }
+        }
+        // Розовая щека в глубине и тёмный контур у нижнего края.
+        img.put_pixel(20, 20, cheek);
+        img.put_pixel(20, 34, Rgba([60, 25, 15, 255]));
+        let out = clean_edge(&img, 4);
+        let p = out.get_pixel(5, 20).0;
+        assert!(p[2] < p[1] && p[1] < p[0], "{p:?}");
+        assert_eq!(p[3], 200);
+        assert_eq!(*out.get_pixel(20, 20), cheek);
+        let outline = out.get_pixel(20, 34).0;
+        assert!(
+            outline[0] < 75 && outline[1] < 45 && outline[2] < 25,
+            "{outline:?}"
+        );
+        assert_eq!(*out.get_pixel(33, 20), fur);
+        assert_eq!(out.get_pixel(0, 0).0[3], 0);
+    }
+
+    #[test]
+    fn square_curve_passes_through_knots_and_never_turns_back() {
+        for (x, y) in KNOTS {
+            assert!((monotone(&KNOTS, x) - y).abs() < 0.01, "{x}");
+        }
+        let mut before = -1.0;
+        for x in 0..=1080 {
+            let y = monotone(&KNOTS, x as f32);
+            assert!(y > before, "{x}");
+            before = y;
+        }
     }
 }

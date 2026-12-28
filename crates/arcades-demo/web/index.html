@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Проба мини-игр</title>
+<meta name="claude:search" content="Проба тридцати шести детских мини-игр из «Городка с почтой»: у енота, белки, ежа, кота, дракончика и ленивца по шесть игр. Протереть окно, поймать листочки, найти пару, собрать картинку, сосчитать, повторить мелодию, провести улитку домой и другие. Играют мышью или пальцем, герои говорят, у каждой игры своя музыка. У первых шести есть три ступени трудности.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#zhdite,#oshibka{position:fixed;inset:0;display:grid;place-content:center;padding:24px;background:#faf0d7;color:#46322a;font:600 20px/1.5 system-ui,sans-serif;text-align:center}
+#oshibka{display:none}
+</style>
+</head>
+<body>
+<canvas id="glcanvas" tabindex="1"></canvas>
+<div id="zhdite">Загружаю игру…</div>
+<div id="oshibka" role="alert"></div>
+<script>
+{
+  const pokazat = t => {
+    document.getElementById('zhdite').style.display = 'none';
+    const o = document.getElementById('oshibka');
+    o.textContent = 'Игра не запустилась на этом устройстве. Скопируйте мне эту строку: ' + t;
+    o.style.display = 'grid';
+  };
+  addEventListener('error', e => pokazat(e.message));
+  // Звук, который браузер не понял, игре не мешает: она идёт без него.
+  addEventListener('unhandledrejection', e => {
+    if (e.reason?.name !== 'EncodingError') pokazat(String(e.reason));
+  });
+
+  // Звук смолкает, когда страницу свернули, и возвращается вместе с ней.
+  const zvuki = [], Nastoyashchiy = window.AudioContext || window.webkitAudioContext;
+  if (Nastoyashchiy) {
+    window.AudioContext = class extends Nastoyashchiy {
+      constructor(...a) { super(...a); zvuki.push(this); }
+    };
+    document.addEventListener('visibilitychange', () => {
+      for (const z of zvuki) (document.hidden ? z.suspend() : z.resume()).catch(() => {});
+    });
+  }
+  document.addEventListener('contextmenu', e => e.preventDefault());
+}
+{
+  // Движок просит каждый файл отдельно, а лежат они пачками: адрес и файл строкой data:.
+  // Пачку скачиваем при первом файле из неё. Музыку держим только последней игры.
+  const skachat = async imya => {
+    for (let raz = 0; ; raz++) {
+      try {
+        const r = await fetch(imya + '.json');
+        if (r.ok) return await r.json();
+      } catch (e) { /* сеть пропала, пробуем ещё */ }
+      if (raz === 3) throw new Error('нет ' + imya);
+      await new Promise(g => setTimeout(g, 1000 * (raz + 1)));
+    }
+  };
+  const spisok = skachat('paki'), paki = new Map();
+  const vzyat = async adres => {
+    const imya = (await spisok)[adres];
+    if (!paki.has(imya)) {
+      if (imya.startsWith('igra-')) for (const k of paki.keys()) if (k.startsWith('igra-')) paki.delete(k);
+      paki.set(imya, skachat(imya));
+    }
+    try {
+      const stroka = atob((await paki.get(imya))[adres].split(',')[1]);
+      return Uint8Array.from(stroka, b => b.charCodeAt(0)).buffer;
+    } catch (e) {
+      paki.delete(imya);
+      throw e;
+    }
+  };
+  // Из запроса движку нужны только эти поля.
+  window.XMLHttpRequest = class {
+    open(_, adres) { this.adres = adres; }
+    send() {
+      const gotovo = (status, response) => {
+        Object.assign(this, { readyState: 4, status, response });
+        this.onreadystatechange();
+      };
+      vzyat(this.adres).then(b => gotovo(200, b), () => gotovo(404, null));
+    }
+  };
+}
+</script>
+<script src="dvizhok.js"></script>
+<script>
+{
+  // Движок сообщает об ошибках загрузки только в журнал, поэтому первый кадр
+  // ловим сами: он убирает надпись «Загружаю игру».
+  const kadr = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = f => {
+    document.getElementById('zhdite').style.display = 'none';
+    window.requestAnimationFrame = kadr;
+    return kadr(f);
+  };
+  load('arcades-demo.wasm');
+}
+</script>
+</body>
+</html>

@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 contract = { path = "../contract" }
+# Разбор картинок. Сам macroquad умеет только PNG, а фоны лежат в JPEG.
+image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg"] }
 macroquad = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

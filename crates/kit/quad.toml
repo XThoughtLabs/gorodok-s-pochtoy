@@ -1,0 +1,4 @@
+# Добавка к окну Android. Упаковщик cargo-quad-apk вставляет её в MainActivity движка.
+main_activity_inject = "java/MainActivityInject.java"
+# Скачивание и установка обновлений. Эти файлы упаковщик собирает вместе с окном.
+java_files = ["java/Fetch.java", "java/Install.java"]

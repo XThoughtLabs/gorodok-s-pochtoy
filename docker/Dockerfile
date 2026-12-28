@@ -56,8 +56,17 @@ RUN cd /tmp \
     && unzip -q ndk.zip -d /opt && rm ndk.zip
 ENV NDK_HOME=/opt/android-ndk-${NDK}
 
-RUN cargo install --locked --git https://github.com/not-fl3/cargo-quad-apk --rev ${QUAD_APK_REV} \
-    && rm -rf /opt/cargo/registry /opt/cargo/git
+# Упаковщик сам пишет в манифест, при каких переменах Android не заводит окно игры заново, и
+# называет только три. Тёмная тема по расписанию, клавиатура по Bluetooth или другой шрифт
+# тогда роняют игру: второго окна движок не выносит. Добавить свойство через настройки
+# упаковщика нельзя, поэтому строка дополняется в его исходнике.
+ARG PEREMENY="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|keyboard|navigation|touchscreen|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|grammaticalGender|colorMode|mcc|mnc"
+RUN git clone -q https://github.com/not-fl3/cargo-quad-apk /tmp/upakovshchik && cd /tmp/upakovshchik \
+    && git checkout -q ${QUAD_APK_REV} \
+    && sed -i "s/orientation|keyboardHidden|screenSize/${PEREMENY}/" src/ops/build.rs \
+    && grep -qF "configChanges=\"${PEREMENY}\"" src/ops/build.rs \
+    && cargo install --locked --path . \
+    && cd / && rm -rf /tmp/upakovshchik /opt/cargo/registry /opt/cargo/git
 
 ENV PATH=${ANDROID_HOME}/build-tools/${BUILD_TOOLS}:${ANDROID_HOME}/platform-tools:$PATH
 WORKDIR /src

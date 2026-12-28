@@ -16,7 +16,7 @@ cargo test --workspace
 
 echo "== 4. Запретные файлы"
 # Ключи подписи, пароли и сохранения в репозиторий не попадают.
-bad=$(git ls-files | grep -E -i '\.(jks|keystore|p12|pem|key|apk|aab)$|(^|/)\.env|sostoyanie.*\.json$' || true)
+bad=$(git ls-files | grep -E -i '\.(jks|keystore|p12|pem|key|apk|aab)$|(^|/)\.env|(sostoyanie|save-[ab]).*\.json$|zhurnal.*\.txt$' || true)
 if [ -n "$bad" ]; then
     echo "В репозитории лежат запретные файлы:"; echo "$bad"; exit 1
 fi

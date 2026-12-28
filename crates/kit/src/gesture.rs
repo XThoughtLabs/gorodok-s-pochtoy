@@ -3,10 +3,13 @@
 //! Правила:
 //! - первый палец или кнопка мыши, которые легли на активную цель, становятся
 //!   владельцем жеста; второй палец не учитывается;
+//! - исключение: палец, который лежит на фоне, жест не держит. Новый палец его
+//!   отнимает, иначе ладонь на краю планшета отключала бы всю сцену;
 //! - касание даёт только отклик, действие даёт подъём пальца над той же целью или в
 //!   её запасе 30 точек, если палец не внутри другой цели;
 //! - цель, лежащая под исходной (фон под кнопкой), при подъёме пальца не мешает;
-//! - цель с признаком «при касании» срабатывает сразу (только мини-аркады);
+//! - цель с признаком «при касании» срабатывает сразу (только мини-аркады). Жеста она не
+//!   начинает: лежащая на ней ладонь или второй палец не отключают остальные такие цели;
 //! - принятый жест даёт ровно одно действие, отменённый ни одного;
 //! - та же цель не принимает новое нажатие 250 мс, цель «при касании» 80 мс.
 
@@ -23,6 +26,18 @@ pub const DEBOUNCE_STEPS_ON_TOUCH: u64 = (STEPS_PER_SECOND as u64 * 80).div_ceil
 /// Номер пальца. Мышь имеет номер [`MOUSE`].
 pub type PointerId = u64;
 pub const MOUSE: PointerId = u64::MAX;
+/// Сколько номеров занимает мышь: у каждой кнопки свой, от [`MOUSE`] вниз.
+const MOUSE_BUTTONS: u64 = 4;
+
+/// Один ли это указатель: тот же палец или та же мышь, хотя бы и другой кнопкой.
+fn same_hand(a: PointerId, b: PointerId) -> bool {
+    a == b || (is_mouse(a) && is_mouse(b))
+}
+
+/// Мышь ли это, любой своей кнопкой.
+pub fn is_mouse(p: PointerId) -> bool {
+    p > MOUSE - MOUSE_BUTTONS
+}
 
 /// Сырое событие ввода в точках экрана. Его отдаёт модуль `input`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,8 +81,8 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug)]
 struct Owner {
     pointer: PointerId,
-    /// Исходная цель; `None`, если действие уже выдано при касании.
-    target: Option<Target>,
+    /// Исходная цель.
+    target: Target,
     /// Точка холста, где палец лёг.
     at: (f32, f32),
 }
@@ -98,6 +113,11 @@ impl Gestures {
         self.owner.is_some()
     }
 
+    /// Палец, который держит жест.
+    pub fn holder(&self) -> Option<PointerId> {
+        self.owner.map(|o| o.pointer)
+    }
+
     fn debounced(&self, t: &Target, step: u64) -> bool {
         let wait = match t.trigger {
             Trigger::OnRelease => DEBOUNCE_STEPS,
@@ -125,42 +145,62 @@ impl Gestures {
     ) -> Outcome {
         // Тот же указатель не может лечь дважды: значит, его подъём потерялся (мышь
         // отпустили за окном). Прежний жест снимается, это нажатие считается новым.
+        // Так же уступает место палец, который лежит на фоне, но не ладони мимо всех целей:
+        // она легла на край и не должна обрывать того, кто рисует.
+        let target = targets.iter().find(|t| t.shape.contains(x, y, 0.0));
+        let gives_way = |o: &Owner| target.is_some() && self.point_target == Some(o.target.id);
+        let mut busy = false;
         let stale = match self.owner {
-            Some(o) if o.pointer == pointer => {
+            Some(o) if same_hand(o.pointer, pointer) || gives_way(&o) => {
                 self.owner = None;
-                o.target.map_or(Outcome::None, |t| Outcome::Cancelled(t.id))
+                Outcome::Cancelled(o.target.id)
             }
-            Some(_) => return Outcome::None,
+            Some(_) => {
+                busy = true;
+                Outcome::None
+            }
             None => Outcome::None,
         };
-        let Some(t) = targets
-            .iter()
-            .find(|t| t.shape.contains(x, y, 0.0))
-            .copied()
-        else {
+        let Some(&t) = target else {
             return stale;
         };
-        if self.debounced(&t, step) {
+        // На фоне каждый палец новый: короткие мазки по стеклу идут один за другим.
+        if self.point_target != Some(t.id) && self.debounced(&t, step) {
             return stale;
         }
         match t.trigger {
             Trigger::OnTouch => {
-                self.owner = Some(Owner {
-                    pointer,
-                    target: None,
-                    at: (x, y),
-                });
                 self.mark_fired(t.id, step);
                 Outcome::Fired(t.id)
             }
+            Trigger::OnRelease if busy => Outcome::None,
             Trigger::OnRelease => {
                 self.owner = Some(Owner {
                     pointer,
-                    target: Some(t),
+                    target: t,
                     at: (x, y),
                 });
                 Outcome::Feedback(t.id)
             }
+        }
+    }
+
+    /// Фон принимает палец, который уже лежит: он лёг, пока сцена ещё не слушала, или
+    /// остался, когда подняли другой. Иначе он ничего не вёл бы, пока его не поднимут.
+    pub fn adopt(&mut self, held: &[(PointerId, (f32, f32))], view: &Viewport, targets: &[Target]) {
+        for &(pointer, (x, y)) in held {
+            if self.owner.is_some() {
+                return;
+            }
+            let at = view.to_canvas(x, y);
+            let target = targets.iter().find(|t| t.shape.contains(at.0, at.1, 0.0));
+            self.owner = target
+                .filter(|t| self.point_target == Some(t.id))
+                .map(|&target| Owner {
+                    pointer,
+                    target,
+                    at,
+                });
         }
     }
 
@@ -180,9 +220,7 @@ impl Gestures {
             return Outcome::None;
         }
         self.owner = None;
-        let Some(src) = owner.target else {
-            return Outcome::None;
-        };
+        let src = owner.target;
         // Исходная цель могла исчезнуть за время жеста: тогда это отмена.
         if !targets.iter().any(|t| t.id == src.id) {
             return Outcome::Cancelled(src.id);
@@ -246,10 +284,8 @@ impl Gestures {
     /// Отмена всего жеста: система отменила касание, пауза, смена сцены, смена масштаба.
     pub fn cancel(&mut self) -> Outcome {
         match self.owner.take() {
-            Some(Owner {
-                target: Some(t), ..
-            }) => Outcome::Cancelled(t.id),
-            _ => Outcome::None,
+            Some(o) => Outcome::Cancelled(o.target.id),
+            None => Outcome::None,
         }
     }
 }
@@ -305,6 +341,88 @@ mod tests {
         assert_eq!(
             g.release(1, 269.0, 310.0, &ts, 1),
             Outcome::Cancelled(TargetId(1))
+        );
+    }
+
+    /// Ладонь лежит на фоне у края планшета, а ребёнок нажимает другой рукой.
+    #[test]
+    fn finger_resting_on_the_ground_gives_way_to_a_new_one() {
+        const GROUND: TargetId = TargetId(99);
+        let mut ts = two();
+        ts.push(Target {
+            id: GROUND,
+            shape: Shape::Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
+            trigger: Trigger::OnRelease,
+        });
+        let mut g = Gestures::new();
+        g.set_point_target(Some(GROUND));
+        assert_eq!(g.press(0, 120.0, 600.0, &ts, 0), Outcome::Feedback(GROUND));
+        for (i, id) in [(1u64, 1), (2, 2)] {
+            let x = 150.0 + 200.0 * i as f32;
+            let step = i * 100;
+            let down = g.press(i, x, 350.0, &ts, step);
+            assert_eq!(down, Outcome::Feedback(TargetId(id)));
+            // Третий палец на цели уже не в счёт.
+            assert_eq!(g.press(9, 900.0, 900.0, &ts, step), Outcome::None);
+            let up = g.release(i, x, 350.0, &ts, step + 5);
+            assert_eq!(up, Outcome::Fired(TargetId(id)));
+        }
+        // Подъём ладони ничего не делает.
+        assert_eq!(g.release(0, 120.0, 600.0, &ts, 900), Outcome::None);
+        // Короткие мазки один за другим принимаются все.
+        for step in [901, 904, 907] {
+            let down = g.press(1, 960.0, 900.0, &ts, step);
+            assert_eq!(down, Outcome::Feedback(GROUND));
+            let up = g.release(1, 970.0, 900.0, &ts, step + 2);
+            assert_eq!(up, Outcome::Fired(GROUND));
+        }
+    }
+
+    /// Палец лёг раньше, чем появились цели: фон его подхватывает, кнопка нет.
+    #[test]
+    fn ground_picks_up_a_finger_that_is_already_down() {
+        const GROUND: TargetId = TargetId(99);
+        let mut ts = two();
+        ts.push(Target {
+            id: GROUND,
+            shape: contract::MEADOW,
+            trigger: Trigger::OnRelease,
+        });
+        let view = Viewport::fit(1920.0, 1080.0);
+        let (button, edge, glass) = ((350.0, 350.0), (100.0, 900.0), (960.0, 900.0));
+        let mut g = Gestures::new();
+        g.adopt(&[(1, glass)], &view, &ts);
+        assert!(!g.busy(), "фона у сцены нет");
+        g.set_point_target(Some(GROUND));
+        g.adopt(&[(1, glass)], &view, &[]);
+        g.adopt(&[(1, button), (2, edge)], &view, &ts);
+        assert!(!g.busy());
+        g.adopt(&[(1, button), (3, glass), (4, glass)], &view, &ts);
+        assert_eq!(g.holder(), Some(3));
+        // Поднялся он, ведёт тот, что остался.
+        g.release(3, 200.0, 900.0, &ts, 5);
+        g.adopt(&[(4, glass)], &view, &ts);
+        assert_eq!(g.holder(), Some(4));
+    }
+
+    /// Правую кнопку отпустили за окном: следующее нажатие левой работает.
+    #[test]
+    fn lost_release_of_one_mouse_button_does_not_block_the_other() {
+        let mut g = Gestures::new();
+        let ts = two();
+        g.press(MOUSE - 1, 350.0, 350.0, &ts, 0);
+        assert_eq!(
+            g.press(MOUSE, 550.0, 350.0, &ts, 50),
+            Outcome::Feedback(TargetId(2))
+        );
+        assert_eq!(
+            g.release(MOUSE, 550.0, 350.0, &ts, 51),
+            Outcome::Fired(TargetId(2))
         );
     }
 
@@ -397,13 +515,38 @@ mod tests {
             g.press(1, 350.0, 350.0, &ts, 0),
             Outcome::Fired(TargetId(1))
         );
-        assert!(g.busy());
+        assert!(!g.busy());
         assert_eq!(g.release(1, 350.0, 350.0, &ts, 1), Outcome::None);
         // Дребезг 80 мс это 5 шагов.
         assert_eq!(g.press(1, 350.0, 350.0, &ts, 4), Outcome::None);
         assert_eq!(
             g.press(1, 350.0, 350.0, &ts, 5),
             Outcome::Fired(TargetId(1))
+        );
+    }
+
+    #[test]
+    fn resting_palm_does_not_stop_on_touch_targets() {
+        let ts = vec![
+            t(1, 300, Trigger::OnTouch),
+            t(2, 500, Trigger::OnTouch),
+            t(3, 700, Trigger::OnRelease),
+        ];
+        let mut g = Gestures::new();
+        let (a, b) = (Outcome::Fired(TargetId(1)), Outcome::Fired(TargetId(2)));
+        // Ладонь осталась на первой цели, второй палец играет дальше.
+        assert_eq!(g.press(1, 350.0, 350.0, &ts, 0), a);
+        assert_eq!(g.press(2, 550.0, 350.0, &ts, 3), b);
+        assert_eq!(g.release(2, 550.0, 350.0, &ts, 6), Outcome::None);
+        // Ладонь на кнопке «назад» не мешает играть, а кнопка срабатывает при подъёме.
+        assert_eq!(
+            g.press(3, 750.0, 350.0, &ts, 20),
+            Outcome::Feedback(TargetId(3))
+        );
+        assert_eq!(g.press(4, 350.0, 350.0, &ts, 21), a);
+        assert_eq!(
+            g.release(3, 750.0, 350.0, &ts, 22),
+            Outcome::Fired(TargetId(3))
         );
     }
 

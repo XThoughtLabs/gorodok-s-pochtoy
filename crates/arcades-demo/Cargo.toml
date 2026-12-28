@@ -1,9 +1,16 @@
 [package]
 name = "arcades-demo"
-description = "Пробный запуск мини-аркад без городка. Папкой владеет задание «Разработать мини-аркады для игры»"
+description = "Пробный запуск мини-игр без городка. Папкой владеет задание «Разработать мини-аркады для игры»"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Зависимости добавляет задание мини-аркад: contract для правил, kit для сцен.
 [dependencies]
+arcades = { path = "../arcades" }
+arcades-view = { path = "../arcades-view" }
+contract = { path = "../contract" }
+gorodok-core = { path = "../core" }
+kit = { path = "../kit" }
+macroquad = { workspace = true }
+# Сама программа картинки не разбирает: так у движка включается чтение JPEG (фоны).
+image = { version = "=0.24.9", default-features = false, features = ["jpeg"] }
